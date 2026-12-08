@@ -156,7 +156,7 @@ This duplicated skeleton is dangerous: a bug fix to the page-boundary detection 
 ## 2026-05-27 — Storage pages vs compaction pages: two notions conflated
 
 **Priority:** medium
-**Status:** active
+**Status:** parked — settled for now by [ADR-0005](adr/0005-one-logical-page-equals-one-physical-page.md) (one logical page = one physical page, `safepointOnly()` only). Reopen when designing multi-page support.
 
 `PageRollStrategy` allows storage to roll a new physical page on size or record count, independently of safepoints. But the compaction design uses `SafepointRecord.sequenceNo` as the page ID — which only works when pages always roll on safepoints. With size-based rolling a page closes without a safepoint, leaving no sequence number to put in `CompactionPrepareRecord`.
 
