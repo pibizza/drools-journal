@@ -1,7 +1,7 @@
 # Session Handover — drools-journal
 
 **Date:** 2026-12-08
-**Branch:** `epic-snapshot-mode` (#79 merged at `d2580d3`; in sync with origin)
+**Branch:** `main` (epic work merged via #80). `epic-snapshot-mode` is frozen.
 
 ---
 
@@ -24,13 +24,12 @@
 
 ## Where to Start Next
 
-**Discuss the epic model first.** Paolo finds the wide epic #38 hard to work
-with. The outcome may change CLAUDE.md Work Tracking (epic links live in the
-Scope checklist of the epic body, not in GitHub sub-issues) and the
-`design/JOURNAL.md` header, which still says `epic-compaction-coordinator`.
+**Workflow changed:** no epic branches. One branch per issue from `main`, PR
+into `main`; handover and docs travel on the issue branch (CLAUDE.md Rules).
+#38 is a tracking issue; `design/JOURNAL.md` is historical, no longer updated.
 
-Then #78 (small, well scoped) or #65 → #62 → #63. #74 and #76 need discussion
-before code.
+Next: **#78** on `fix/78-…` from `main` (small, well scoped), then
+#65 → #62 → #63. #74 and #76 need discussion before code.
 
 ---
 
