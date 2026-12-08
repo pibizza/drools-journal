@@ -1,4 +1,7 @@
-# Design Journal — epic-compaction-coordinator
+# Design Journal (historical)
+
+> No longer updated as of 2026-12-08. Epic branches were dropped; design
+> changes now go to `DESIGN.md` and `adr/`.
 
 ### 2026-07-28 · §Implementation Status
 

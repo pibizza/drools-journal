@@ -20,7 +20,7 @@ type: java
 | handover | `HANDOFF.md` |
 | idea-log | `IDEAS.md` |
 | design-snapshot | `snapshots/` |
-| java-update-design / update-primary-doc | `design/JOURNAL.md` (created by `epic`) |
+| java-update-design / update-primary-doc | `DESIGN.md` |
 | adr | `adr/` |
 | write-blog | `blog/` |
 | retro-issues | `retro-issues.md` |
@@ -37,11 +37,12 @@ type: java
 - `snapshots/` — design snapshots with INDEX.md (auto-pruned, max 10)
 - `adr/` — architecture decision records with INDEX.md
 - `blog/` — project diary entries with INDEX.md
-- `design/` — design journal (`JOURNAL.md`) and epic metadata
+- `design/` — historical design journal (`JOURNAL.md`); no longer updated — design changes go to `DESIGN.md` and `adr/`
 
 ## Rules
 
-- **Never implement directly on `main`** — all implementation work goes on a feature branch (e.g. `feat/14-chronicle-backend`). Open a PR and merge. Direct commits to `main` are for hotfixes only.
+- **One branch per issue, from `main`** — all code changes go on a branch named after its issue (e.g. `fix/75-inmemory-remerge-retirement`), with a PR back into `main`. No epic branches.
+- **Work-tracking docs go straight to `main`** — handover, blog, ideas, ADRs and similar records are tracking, not code: commit them directly on `main`, no branch or PR. They don't need an issue reference. Hotfixes may also go directly on `main`.
 - Push to `origin` after every commit — don't let work accumulate locally across sessions.
 
 ## Work Tracking
@@ -60,12 +61,14 @@ type: java
 - **Before any commit** — run issue-workflow Phase 3 (via git-commit) to confirm
   issue linkage and check for split candidates. This is a fallback — the issue
   should already exist from before implementation began.
-- **All commits should reference an issue** — `Refs #N` (ongoing) or `Closes #N` (done).
+- **All code commits should reference an issue** — `Refs #N` (ongoing) or `Closes #N` (done).
+  Work-tracking docs committed straight to `main` are exempt (see Rules).
   If the user explicitly says to skip ("commit as is", "no issue"), ask once to confirm
   before proceeding — it must be a deliberate choice, not a default.
-- **Epic-branch PRs:** `Closes #N` does not auto-close issues when merging into an
-  epic branch (non-default). After merging, close the issue manually and tick it in
-  the epic's Scope checklist.
+- **Epics are tracking issues only** — no epic branch, no `epic-start` / `epic-close`.
+  When filing an issue that belongs to an epic, add it to the epic's Scope checklist
+  (GitHub sub-issues are not used); tick it when the issue closes. PRs go into `main`,
+  so `Closes #N` closes the issue automatically.
 
 ## Writing Style Guide
 
