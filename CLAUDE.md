@@ -42,7 +42,8 @@ type: java
 ## Rules
 
 - **One branch per issue, from `main`** — all code changes go on a branch named after its issue (e.g. `fix/75-inmemory-remerge-retirement`), with a PR back into `main`. No epic branches.
-- **Work-tracking docs go straight to `main`** — handover, blog, ideas, ADRs and similar records are tracking, not code: commit them directly on `main`, no branch or PR. They don't need an issue reference. Hotfixes may also go directly on `main`.
+- **Work-tracking docs travel with the issue** — handover, blog, ideas, ADRs and similar records are committed on the current issue branch and reach `main` through its PR. Issues are sized to fit in about a day, so the session handover lands with that issue's work.
+- **Never push directly to `main`** — it is protected and requires a PR. If no issue branch is open (e.g. a session spent only on discussion), put the docs on a short `docs/<topic>` branch with its own PR.
 - Push to `origin` after every commit — don't let work accumulate locally across sessions.
 
 ## Work Tracking
@@ -62,7 +63,7 @@ type: java
   issue linkage and check for split candidates. This is a fallback — the issue
   should already exist from before implementation began.
 - **All code commits should reference an issue** — `Refs #N` (ongoing) or `Closes #N` (done).
-  Work-tracking docs committed straight to `main` are exempt (see Rules).
+  Work-tracking docs commits may omit it; the issue branch and PR already link them.
   If the user explicitly says to skip ("commit as is", "no issue"), ask once to confirm
   before proceeding — it must be a deliberate choice, not a default.
 - **Epics are tracking issues only** — no epic branch, no `epic-start` / `epic-close`.
