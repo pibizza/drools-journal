@@ -1,59 +1,47 @@
 # Session Handover — drools-journal
 
-**Date:** 2026-11-06
-**Branch:** `main` (feat/66 merged via PR #70, branch deleted; main pushed)
-**Head:** `d5d748f`
+**Date:** 2026-12-08
+**Branch:** `epic-snapshot-mode` (#79 merged at `d2580d3`; in sync with origin)
 
 ---
 
 ## What Changed This Session
 
-Fixed **#66** — compaction silently dropped a live fact's `ModifyRecord`
-deltas, so facts reverted to their originally-inserted state on restore.
-Two coupled defects, both in `CompactionCoordinator`:
-
-- **Scoring** (`flushPageLiveness`): a modify now counts as *live* content
-  (not just denominator), tracked per-fact across every page it touches and
-  reversed on retract — `factToPage` became one-to-many `factToPages`.
-- **Merge** (`compact`): carries each live fact's insert + modify deltas into
-  the merged page **in order**, dropping all records of retracted facts.
-- **Selection** (`runMergingCycle`): merges only **contiguous runs** of sparse
-  pages. Key insight: inserts commute, modifies don't — merging across a live
-  gap reorders a fact's delta chain (no valid slot for the merged page).
-
-Commits: `bc5c0c2` (scoring), `a111571` (merge + selection). PR **#70** merged,
-**#66 closed**. DESIGN.md compaction section synced. Blog entry +
-`IDEAS.md` entry (reorder-events strategy, deferred) added.
+- **#75 done.** InMemory `buildIndex()` now splices over the whole live list,
+  like Chronicle's `CatalogIndex`. Two-cycle SNAPSHOT tests on InMemory and a
+  Chronicle IT (reopen + restore). PR #79 merged; #75 closed by hand and ticked
+  in #38. Full build: 182 tests green.
+- **ADR-0005 accepted:** one logical page = one physical page. The catalog and
+  `livePageIds()` hold sealed pages only; only `safepointOnly()` is supported.
+  ADR-0001 status points to it, IDEAS 2026-05-27 is parked, DESIGN.md is aligned.
+- **#78 opened** (in the #38 checklist): Chronicle `roll()` writes `pageCreated`
+  when it opens a page, so the open page shows up in `livePageIds()`. Until it's
+  fixed, the Chronicle IT checks only `m-` pages.
+- **#58 was already fixed** (PR #60, 2026-10-02); the previous handover's note
+  was stale.
 
 ---
 
 ## Where to Start Next
 
-**Implement #61 — SNAPSHOT `DurabilityMode` API + session wiring** (first item
-of epic **#38**, now unblocked by the #66 fix). Follow
-`plans/2026-10-05-snapshot-durability-mode-api.md`, inline TDD.
+**Discuss the epic model first.** Paolo finds the wide epic #38 hard to work
+with. The outcome may change CLAUDE.md Work Tracking (epic links live in the
+Scope checklist of the epic body, not in GitHub sub-issues) and the
+`design/JOURNAL.md` header, which still says `epic-compaction-coordinator`.
 
-Pure plumbing, no behavioural change until #64: `DurabilityMode` enum (JOURNAL,
-SNAPSHOT; JOURNAL_DELTA reserved in javadoc only) + `DurableSessionOption
-.withMode` + thread the mode through `CompactionCoordinator` (new ctor) and the
-runtime factory.
-
-**Stale-ref warning:** spec mentions `JournalledSessionFactory.open(...)` — that
-class no longer exists. Real wiring is `JournalledRuntimeComponentFactory`
-reading `DurableSessionOption` from the `Environment`. The plan uses the correct
-class.
-
-Epic order after #61: **#64** (full-merge snapshot policy — where the #66
-carry-forward/contiguity work pays off) → **#65** → **#62** → **#63**.
+Then #78 (small, well scoped) or #65 → #62 → #63. #74 and #76 need discussion
+before code.
 
 ---
 
 ## Open Items / Notes
 
-- **#55** — concurrency bug (Chronicle `catalogWriter` shared between session and
-  compaction threads). Competing priority; a safety fix, not feature work.
-- **#58 flake** (`ChroniclePageRetirementIT`): known transient — empty restore
-  after compaction; not a regression.
+- DESIGN.md Chronicle section still says "One Chronicle Queue instance per
+  session directory" (stale since ADR-0002).
+- ADR-0003 is *Proposed* in the file but *Accepted* in INDEX.md; its
+  commit-sealing mechanism was superseded by #56.
+- #55 (catalogWriter concurrency): unchanged.
+- Branches `feat/64-…` and `fix/75-…` are kept locally and on origin.
 
 ---
 
@@ -61,8 +49,8 @@ carry-forward/contiguity work pays off) → **#65** → **#62** → **#63**.
 
 | What | Path |
 |------|------|
-| Next-item plan (#61) | `plans/2026-10-05-snapshot-durability-mode-api.md` |
+| Page model ADR | `adr/0005-one-logical-page-equals-one-physical-page.md` |
+| Chronicle catalog writes | `drools-journal-chronicle/.../ChronicleJournalStorage.java` → `roll()`, `reopenExisting()` |
+| SNAPSHOT spec | `specs/2026-10-05-snapshot-mode-design.md` (Part B.2) |
 | Epic journal | `design/JOURNAL.md` |
-| Primary design | `DESIGN.md` (compaction section updated this session) |
-| This session's blog | `blog/2026-11-06-PaoloB01-modifies-dont-commute.md` |
-| Deferred idea | `IDEAS.md` (top entry — reorder events to compact non-contiguous pages) |
+| Latest blog | `blog/2026-12-08-PaoloB01-settling-what-page-is.md` |

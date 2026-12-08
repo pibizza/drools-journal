@@ -1,7 +1,7 @@
 # 0001 — Decouple physical storage pages from safepoint boundaries
 
 Date: 2026-06-23
-Status: Accepted
+Status: Accepted — size-based rolling deferred by [ADR-0005](0005-one-logical-page-equals-one-physical-page.md)
 
 ## Context and Problem Statement
 

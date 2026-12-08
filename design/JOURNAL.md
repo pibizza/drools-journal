@@ -196,3 +196,49 @@ stays isolated to `scan()`, downstream of classification.
 
 Part of issue #56's retirement gap.
 
+
+### 2026-11-24 · §Compaction Protocol (CompactionCoordinator)
+
+The merge policy now depends on the durability mode. JOURNAL keeps the
+sparsity rule: only contiguous runs of pages with `liveCount/totalCount < 0.30`
+are merged. SNAPSHOT ignores sparsity and merges *every* sealed live page into
+one merged page each cycle, so the journal collapses into a single snapshot
+page followed by the active append page. That gives O(live-facts) restore
+without a separate `SnapshotRecord` type: a snapshot is just a merged page
+built by the existing PREPARE → WRITE → COMMIT protocol. Sealed pages always
+form a contiguous journal prefix, so the merge can never reorder a modify-delta
+chain. The active page is excluded by construction (liveness scans only sealed
+pages), so the writer never pauses. The output is deliberately a single page
+for now; size-bounded multi-page output and its atomicity design are #74.
+"Retired" currently means logical retirement at COMMIT. Physical deletion is
+not wired in production in either mode (#76), so DESIGN.md's Step 4 RETIRE
+describes intent, not current behaviour.
+
+Part of issue #64 (epic #38).
+
+### 2026-12-08 · §Compaction Protocol (CompactionCoordinator)
+
+A merged page can itself be merged again, and the index must retire it.
+`InMemoryJournalStorage.buildIndex()` used to splice a compaction commit only
+over pages logged since the previous commit, so a merged page from an earlier
+cycle stayed live next to the page that replaced it and its facts would replay
+twice. SNAPSHOT hits this from the second cycle. `buildIndex()` now keeps a
+single live list and splices each commit over all of it, the same
+set-membership splice as Chronicle's `CatalogIndex.spliceIntoIndex`. The
+replaced-page ids come from a `Set.of(...)`, so retired-page order is not
+stable across runs in either backend; nothing may depend on it.
+
+Part of issue #75 (epic #38).
+
+### 2026-12-08 · §Storage Backends
+
+Page model settled in ADR-0005: one logical page = one physical page. A page
+is one safepoint interval, closed only by a safepoint; the catalog and
+`IndexStatus.livePageIds()` list only sealed pages; only `safepointOnly()` is
+supported. This closes a question reopened several times since ADR-0001
+(size-based rolling), ADR-0003 (three levels of page) and the 2026-09-04
+"safepoints are the only page boundary" decision. Chronicle does not comply
+yet: `roll()` writes `pageCreated` when it opens a page, so the open append
+page appears in `livePageIds()` (#78). No data is affected today because
+`scanLiveness()` drops the trailing open page. Multi-page support is deferred
+to a future ADR.

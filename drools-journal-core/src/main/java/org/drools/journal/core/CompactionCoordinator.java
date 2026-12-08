@@ -15,6 +15,7 @@
  */
 package org.drools.journal.core;
 
+import org.drools.journal.api.DurabilityMode;
 import org.drools.journal.api.InsertRecord;
 import org.drools.journal.api.JournalRecord;
 import org.drools.journal.api.ModifyRecord;
@@ -45,17 +46,28 @@ public class CompactionCoordinator {
     private final JournalStorage storage;
     private final Duration mergingInterval;
     private final Duration retirementInterval;
+    private final DurabilityMode mode;
     private ScheduledExecutorService mergingExecutor;
     private ScheduledExecutorService retirementExecutor;
 
     CompactionCoordinator(final JournalStorage storage, final Duration mergingInterval) {
+        this(storage, mergingInterval, DurabilityMode.JOURNAL);
+    }
+
+    CompactionCoordinator(final JournalStorage storage, final Duration mergingInterval,
+                          final DurabilityMode mode) {
         this.storage = storage;
         this.mergingInterval = mergingInterval;
         this.retirementInterval = Duration.ZERO;
+        this.mode = mode;
     }
 
     public static CompactionCoordinator onDemand(final JournalStorage storage) {
         return new CompactionCoordinator(storage, Duration.ZERO);
+    }
+
+    DurabilityMode mode() {
+        return mode;
     }
 
     void start() {
@@ -103,6 +115,27 @@ public class CompactionCoordinator {
 
 
     void runMergingCycle() {
+        if (mode == DurabilityMode.SNAPSHOT) {
+            runSnapshotCycle();
+        } else {
+            runJournalCycle();
+        }
+    }
+
+    // SNAPSHOT policy: collapse every sealed live page into a single merged snapshot page.
+    // scanLiveness() only reports sealed pages (the trailing open append page is discarded),
+    // so its key set is exactly "all sealed live pages" — the active append page is excluded
+    // automatically and the writer never pauses. Those pages form a contiguous journal prefix,
+    // so compact() can merge them in one slot without reordering any fact's modify-delta chain.
+    void runSnapshotCycle() {
+        final Set<String> sealedPages = new LinkedHashSet<>(scanLiveness().keySet());
+        // Nothing to collapse when there is zero or one sealed page.
+        if (sealedPages.size() >= 2) {
+            compact(sealedPages);
+        }
+    }
+
+    void runJournalCycle() {
         final Map<String, long[]> liveness = scanLiveness();
         // Merge only contiguous runs of sparse pages. Pages separated by a still-live page
         // must never be merged together: the merged page occupies a single slot in the

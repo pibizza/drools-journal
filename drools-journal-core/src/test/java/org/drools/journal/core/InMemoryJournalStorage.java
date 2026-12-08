@@ -283,39 +283,44 @@ public class InMemoryJournalStorage implements JournalStorage {
 	IndexStatus buildIndex() {
 		List<String> livePageIds = new ArrayList<>();
 		List<String> retiredPageIds = new ArrayList<>();
-		List<String> bufferedPageIds = new ArrayList<>();
-		
-		for (JournalRecord record: catalog.records) {
-			if (record instanceof CompactionPrepareRecord cp) {
-				// ignore CompactionPrepare. We don't need anything here.
-			} else if (record instanceof CompactionCommitRecord cc) {
-		    	List<String> pagesToSkip = List.of(cc.replacedPageIds());
-				boolean addedMergedPage = false;
-				for (String bufferedPageId: bufferedPageIds) {
-					// the page is part of a Compaction Cycle? In that case we add only the merged page
-					if (pagesToSkip.contains(bufferedPageId)) {
-						if (!addedMergedPage) {
-							livePageIds.add(cc.mergedPageId());
-							addedMergedPage = true;
-						}
-						retiredPageIds.add(bufferedPageId);
-					} else {
-						livePageIds.add(bufferedPageId);
-					}
-				}
-				// we copied all the pages in the live pages, so we can restart accumulating
-				bufferedPageIds.clear();
-				
+
+		for (JournalRecord record : catalog.records) {
+			if (record instanceof CompactionCommitRecord cc) {
+				// Splice over the whole live list, not just pages added since the last
+				// commit — a merged page from an earlier cycle can itself be replaced (#75).
+				livePageIds = spliceIntoIndex(livePageIds, cc.mergedPageId(), cc.replacedPageIds());
+				retiredPageIds.addAll(List.of(cc.replacedPageIds()));
 			} else if (record instanceof PageRecord pr) {
-				bufferedPageIds.add(pr.pageId());
-			} 
-			
-		}
-		// if we have no or partial compaction, we would miss some of the pages.
-		for (String bufferedPageId: bufferedPageIds) {
-			livePageIds.add(bufferedPageId);
+				livePageIds.add(pr.pageId());
+			}
+			// CompactionPrepareRecord: nothing to do until the commit
 		}
 		return new IndexStatus(livePageIds, retiredPageIds);
+	}
+
+	/**
+	 * Mirrors {@code CatalogIndex.spliceIntoIndex} in drools-journal-chronicle: the merged
+	 * page takes the slot of the first replaced page; remaining replaced pages are dropped.
+	 */
+	private static List<String> spliceIntoIndex(final List<String> pageIndex, final String mergedId,
+	                                            final String... replacedIds) {
+		if (replacedIds.length == 0) {
+			return new ArrayList<>(pageIndex);
+		}
+		Set<String> idsToReplace = Set.of(replacedIds);
+		List<String> result = new ArrayList<>(pageIndex.size());
+		boolean mergedPageInserted = false;
+		for (String pageId : pageIndex) {
+			if (idsToReplace.contains(pageId)) {
+				if (!mergedPageInserted) {
+					result.add(mergedId);
+					mergedPageInserted = true;
+				}
+			} else {
+				result.add(pageId);
+			}
+		}
+		return result;
 	}
 
 }

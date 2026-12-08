@@ -15,6 +15,7 @@
  */
 package org.drools.journal.core;
 
+import org.drools.journal.api.DurabilityMode;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -24,6 +25,21 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class CompactionCoordinatorTest {
+
+    @Test
+    void twoArgConstructor_defaultsToJournalMode() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        assertThat(CompactionCoordinator.onDemand(storage).mode())
+                .isEqualTo(DurabilityMode.JOURNAL);
+    }
+
+    @Test
+    void threeArgConstructor_retainsGivenMode() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        CompactionCoordinator coordinator =
+                new CompactionCoordinator(storage, Duration.ZERO, DurabilityMode.SNAPSHOT);
+        assertThat(coordinator.mode()).isEqualTo(DurabilityMode.SNAPSHOT);
+    }
 
     @Test
     void safepoint_whenAppended_rollsCurrentPage() {
@@ -361,6 +377,93 @@ class CompactionCoordinatorTest {
         // Only the two merged pages should remain
         assertThat(liveness).hasSize(2);
         assertThat(liveness.keySet()).allSatisfy(id -> assertThat(id).startsWith("m-"));
+    }
+
+    @Test
+    void runMergingCycle_snapshotMode_mergesAllSealedPagesIntoOne() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        storage.insert(1L, "a");
+        storage.safepoint(0);            // page "0": [insert(1)] — all live, not sparse
+        storage.insert(2L, "b");
+        storage.safepoint(1);            // page "1": [insert(2)] — all live, not sparse
+        storage.insert(3L, "c");
+        storage.safepoint(2);            // page "2": [insert(3)] — all live, not sparse
+
+        CompactionCoordinator coordinator =
+                new CompactionCoordinator(storage, Duration.ZERO, DurabilityMode.SNAPSHOT);
+        coordinator.runMergingCycle();
+
+        Map<String, long[]> liveness = coordinator.scanLiveness();
+
+        // SNAPSHOT merges every sealed live page regardless of sparsity — unlike JOURNAL,
+        // which would leave these three non-sparse pages untouched.
+        assertThat(liveness).hasSize(1);
+        String mergedPageId = liveness.keySet().iterator().next();
+        assertThat(mergedPageId).startsWith("m-");
+        assertThat(liveness.get(mergedPageId)[0]).isEqualTo(3L); // all three facts survive
+    }
+
+    @Test
+    void runMergingCycle_snapshotMode_singleSealedPage_isNoOp() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        storage.insert(1L, "a");
+        storage.safepoint(0);            // page "0" — the only sealed page
+
+        CompactionCoordinator coordinator =
+                new CompactionCoordinator(storage, Duration.ZERO, DurabilityMode.SNAPSHOT);
+        coordinator.runMergingCycle();
+
+        Map<String, long[]> liveness = coordinator.scanLiveness();
+
+        // Nothing to merge — the single page is left as-is, no "m-" page created.
+        assertThat(liveness).containsOnlyKeys("0");
+    }
+
+    @Test
+    void runMergingCycle_snapshotModeTwice_retiresFirstMergedPage() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        storage.insert(1L, "a");
+        storage.safepoint(0);            // page "0"
+        storage.insert(2L, "b");
+        storage.safepoint(1);            // page "1"
+
+        CompactionCoordinator coordinator =
+                new CompactionCoordinator(storage, Duration.ZERO, DurabilityMode.SNAPSHOT);
+        coordinator.runMergingCycle();   // cycle 1: "0" + "1" -> m1
+
+        assertThat(storage.livePageIds()).hasSize(1);
+        String firstMergedPageId = storage.livePageIds().get(0);
+
+        storage.insert(3L, "c");
+        storage.safepoint(2);            // page "2"
+
+        coordinator.runMergingCycle();   // cycle 2: m1 + "2" -> m2
+
+        // m2 already holds m1's facts, so m1 must be retired. If it stayed live,
+        // restore would replay facts 1 and 2 twice (once from m1, once from m2).
+        assertThat(storage.retiredPageIds()).contains(firstMergedPageId);
+        assertThat(storage.livePageIds()).hasSize(1);
+        String secondMergedPageId = storage.livePageIds().get(0);
+        assertThat(secondMergedPageId).startsWith("m-").isNotEqualTo(firstMergedPageId);
+        assertThat(coordinator.scanLiveness().get(secondMergedPageId)[0]).isEqualTo(3L);
+    }
+
+    @Test
+    void runMergingCycle_journalMode_leavesNonSparsePagesUntouched() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        storage.insert(1L, "a");
+        storage.safepoint(0);
+        storage.insert(2L, "b");
+        storage.safepoint(1);
+
+        CompactionCoordinator coordinator =
+                new CompactionCoordinator(storage, Duration.ZERO, DurabilityMode.JOURNAL);
+        coordinator.runMergingCycle();
+
+        Map<String, long[]> liveness = coordinator.scanLiveness();
+
+        // JOURNAL only merges sparse runs — these two full pages are untouched.
+        assertThat(liveness).containsOnlyKeys("0", "1");
     }
 
     @Test
