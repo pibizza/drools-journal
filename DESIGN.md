@@ -78,7 +78,9 @@ interface JournalStorage {
 Decides when to roll to a new physical page. Called after every append. Built-in
 factories in `PageRollStrategies`: `SafepointOnly`, `SizeThreshold(n)`,
 `CountThreshold(n)`, `Composite(strategies...)`. `SafepointRecord` always forces ROLL
-regardless of strategy (enforced in core, not in the SPI).
+regardless of strategy (enforced in core, not in the SPI). Only `SafepointOnly` is
+supported: one logical page = one physical page (ADR-0005). The threshold strategies
+stay in the API but are unsupported until multi-page support is designed.
 
 ### ObjectStorageStrategy
 
@@ -189,8 +191,8 @@ same DRL — deterministic naming ensures identical registry population.
 ### Chronicle Queue (drools-journal-chronicle)
 
 One Chronicle Queue instance per session directory. `ExcerptAppender` for writes,
-`ExcerptTailer` for reads. Chronicle roll cycle maps to physical page boundaries;
-`PageRollStrategy` controls when rolls are triggered. Records serialised via
+`ExcerptTailer` for reads. Each page is its own queue directory; a new page is
+opened only at a safepoint (ADR-0005). Records serialised via
 `BytesMarshallable`. Multiple readers can scan concurrently.
 
 | Metric | Value |
@@ -256,8 +258,8 @@ loss is one page since the last safepoint.
 working memory is fully consistent at that point. This is the sole safepoint
 write point.
 
-**Page definition:** a physical storage unit bounded by either a safepoint or
-a `PageRollStrategy` threshold (size, count). Each page is assigned a stable
+**Page definition:** one safepoint interval — a page is closed only by a
+safepoint, and the catalog lists it only once sealed (ADR-0005). Each page is assigned a stable
 ID by the storage implementation at **creation time** — not derived from
 `SafepointRecord.sequenceNo`. `SafepointRecord` always forces a page roll, so
 a physical page never crosses a safepoint boundary; all records on a page
@@ -317,8 +319,8 @@ Concurrent compactions on distinct page pairs are supported.
 | Journal vs database | Journal | Sequential writes, modify-as-delta, no read-modify-write |
 | New module vs extend StorageManager | New module | `Storage<K,V>` is wrong abstraction for append-only |
 | Modify capture | Compiler-driven + full-snapshot fallback | No proxy overhead; no API change |
-| Page boundary | Pluggable strategy; safepoints always force roll | Flexible + consistent rollback semantics |
-| Page ID scheme | Assigned by storage at page-creation time; exposed via `JournalScanner.currentPageId()` | Supports size-based rolling without coupling page IDs to safepoint sequence (ADR-0001) |
+| Page boundary | Safepoint only (ADR-0005); pluggable strategy kept in API, unsupported | One page = one safepoint interval; multi-page deferred |
+| Page ID scheme | Assigned by storage at page-creation time; exposed via `JournalScanner.currentPageId()` | Page IDs independent of safepoint sequence (ADR-0001) |
 | Object storage | Session default + per-object strategy override | Flexibility without domain model pollution |
 | Compaction threading | Separate thread/JVM, fully non-blocking | Writer never pauses |
 | Page index | Derived on restore by sequential scan using physical page IDs | No ongoing write overhead |
