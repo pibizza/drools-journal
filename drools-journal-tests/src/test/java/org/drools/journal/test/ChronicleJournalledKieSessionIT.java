@@ -17,9 +17,12 @@ package org.drools.journal.test;
 
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+import org.drools.journal.api.DurabilityMode;
 import org.drools.journal.api.DurableSessionOption;
 import org.drools.journal.api.JournalRecord;
 import org.drools.journal.api.JournalScanner;
@@ -28,6 +31,7 @@ import org.drools.journal.api.ModifyLambdaRegistry;
 import org.drools.journal.api.ModifyRecord;
 import org.drools.journal.chronicle.ChronicleJournalStorage;
 import org.drools.journal.core.JournalDrlPrecompiler;
+import org.drools.journal.core.JournalledKieSession;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.kie.api.KieBase;
@@ -69,6 +73,21 @@ class ChronicleJournalledKieSessionIT {
                 .withJournalStorage(storage)
                 .withCompactionInterval(Duration.ZERO));
         return env;
+    }
+
+    private static Environment snapshotEnv(final JournalStorage storage) {
+        Environment env = KieServices.get().newEnvironment();
+        env.set(DurableSessionOption.PROPERTY_NAME, DurableSessionOption.newSession()
+                .withJournalStorage(storage)
+                .withMode(DurabilityMode.SNAPSHOT)
+                .withCompactionInterval(Duration.ZERO));
+        return env;
+    }
+
+    private static List<String> mergedLivePageIds(final JournalStorage storage) {
+        return storage.indexStatus().livePageIds().stream()
+                .filter(id -> id.startsWith("m-"))
+                .toList();
     }
 
     private static Environment journalEnv(final JournalStorage storage,
@@ -123,6 +142,48 @@ class ChronicleJournalledKieSessionIT {
              KieSession session = kbase.newKieSession(null, journalEnv(storage))) {
             final java.util.Collection<Object> objects = (java.util.Collection<Object>) session.getObjects();
             assertThat(objects).containsExactlyInAnyOrder(1, 2);
+        }
+    }
+
+    @Test
+    void compactNow_snapshotModeTwice_restoresEachFactOnce() {
+        KieBase kbase = new KieHelper().addContent(RULE, ResourceType.DRL).build();
+        String journalPath = tempDir.resolve("snapshot-twice").toString();
+        String firstMergedPageId;
+
+        try (ChronicleJournalStorage storage = ChronicleJournalStorage.atPath(journalPath);
+             KieSession session = kbase.newKieSession(null, snapshotEnv(storage))) {
+            session.insert(1);
+            session.fireAllRules();                       // page "0"
+            session.insert(2);
+            session.fireAllRules();                       // page "1"
+            ((JournalledKieSession) session).compactNow(); // cycle 1: "0" + "1" -> m1
+
+            // Only merged ("m-") pages are checked: Chronicle still lists the open
+            // append page in livePageIds() until #78 is fixed (ADR-0005, rule 3).
+            assertThat(storage.indexStatus().livePageIds()).doesNotContain("0", "1");
+            assertThat(mergedLivePageIds(storage)).hasSize(1);
+            firstMergedPageId = mergedLivePageIds(storage).get(0);
+
+            session.insert(3);
+            session.fireAllRules();                       // page "2"
+            ((JournalledKieSession) session).compactNow(); // cycle 2: m1 + "2" -> m2
+        }
+
+        // Reopen from disk: the index is rebuilt by replaying the catalog queue.
+        try (ChronicleJournalStorage storage = ChronicleJournalStorage.atPath(journalPath)) {
+            // m2 already holds m1's facts, so m1 must be retired (#75).
+            assertThat(storage.indexStatus().retiredPageIds()).contains(firstMergedPageId);
+            assertThat(storage.indexStatus().livePageIds()).doesNotContain(firstMergedPageId);
+            assertThat(mergedLivePageIds(storage)).hasSize(1);
+
+            // Restore in JOURNAL mode, as in the InMemory SNAPSHOT test: SNAPSHOT restore is #65.
+            try (KieSession session = kbase.newKieSession(null, journalEnv(storage))) {
+                @SuppressWarnings("unchecked")
+                Collection<Object> objects = (Collection<Object>) session.getObjects();
+                assertThat(objects).containsExactlyInAnyOrder(1, 2, 3);
+                assertThat(session.fireAllRules()).isZero();
+            }
         }
     }
 

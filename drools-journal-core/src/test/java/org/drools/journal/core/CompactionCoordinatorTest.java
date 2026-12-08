@@ -420,6 +420,35 @@ class CompactionCoordinatorTest {
     }
 
     @Test
+    void runMergingCycle_snapshotModeTwice_retiresFirstMergedPage() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        storage.insert(1L, "a");
+        storage.safepoint(0);            // page "0"
+        storage.insert(2L, "b");
+        storage.safepoint(1);            // page "1"
+
+        CompactionCoordinator coordinator =
+                new CompactionCoordinator(storage, Duration.ZERO, DurabilityMode.SNAPSHOT);
+        coordinator.runMergingCycle();   // cycle 1: "0" + "1" -> m1
+
+        assertThat(storage.livePageIds()).hasSize(1);
+        String firstMergedPageId = storage.livePageIds().get(0);
+
+        storage.insert(3L, "c");
+        storage.safepoint(2);            // page "2"
+
+        coordinator.runMergingCycle();   // cycle 2: m1 + "2" -> m2
+
+        // m2 already holds m1's facts, so m1 must be retired. If it stayed live,
+        // restore would replay facts 1 and 2 twice (once from m1, once from m2).
+        assertThat(storage.retiredPageIds()).contains(firstMergedPageId);
+        assertThat(storage.livePageIds()).hasSize(1);
+        String secondMergedPageId = storage.livePageIds().get(0);
+        assertThat(secondMergedPageId).startsWith("m-").isNotEqualTo(firstMergedPageId);
+        assertThat(coordinator.scanLiveness().get(secondMergedPageId)[0]).isEqualTo(3L);
+    }
+
+    @Test
     void runMergingCycle_journalMode_leavesNonSparsePagesUntouched() {
         InMemoryJournalStorage storage = new InMemoryJournalStorage();
         storage.insert(1L, "a");
