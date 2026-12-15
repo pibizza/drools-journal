@@ -16,16 +16,48 @@
 package org.drools.journal.core;
 
 import org.drools.journal.api.InsertRecord;
+import org.drools.journal.api.JournalRecord;
+import org.drools.journal.api.JournalScanner;
 import org.drools.journal.api.JournalSchemaEvolutionException;
 import org.drools.journal.api.ModifyLambdaRegistry;
+import org.drools.journal.api.SafepointRecord;
 import org.junit.jupiter.api.Test;
 
+import java.util.Iterator;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class RestoreEngineTest {
+
+    @Test
+    void scan_recordsAfterLastSafepoint_areDiscarded() {
+        JournalScanner records = scannerOf(
+                new InsertRecord(1L, false, -1L, new EmbedStrategy().store("hello", null)),
+                new SafepointRecord(1L, 0L),
+                // After the last safepoint: never applied, even if a backend returns it (ADR-0006).
+                new InsertRecord(2L, false, -1L, new EmbedStrategy().store("unsealed", null)));
+
+        // No storage involved: the rule is checked on a plain sequence of records.
+        RestoreEngine.ScanResult result = new RestoreEngine(null, new ModifyLambdaRegistry()).scan(records);
+
+        assertThat(result.survivingFacts()).containsOnlyKeys(1L);
+    }
+
+    /** A scanner over a fixed sequence of records, all on one page. */
+    private static JournalScanner scannerOf(final JournalRecord... records) {
+        Iterator<JournalRecord> iterator = List.of(records).iterator();
+        return new JournalScanner() {
+            private long position = -1;
+
+            @Override public boolean hasNext() { return iterator.hasNext(); }
+            @Override public JournalRecord next() { position++; return iterator.next(); }
+            @Override public long position() { return position; }
+            @Override public String currentPageId() { return "0"; }
+            @Override public void close() { }
+        };
+    }
 
     @Test
     void emptyJournal_producesEmptySurvivingFacts() {
@@ -130,7 +162,8 @@ class RestoreEngineTest {
         storage.insert(1L, "fact");
         storage.safepoint(0L);
         storage.compactionPrepare("m-1", new String[]{"0"});
-        storage.writeMergedPage("m-1", List.of(embed(1L, "merged")));
+        // Every sealed page ends with a safepoint, merged pages included (compact() appends one).
+        storage.writeMergedPage("m-1", List.of(embed(1L, "merged"), new SafepointRecord(-1, 0L)));
         storage.compactionCommit("m-1", new String[]{"0"});
 
         RestoreEngine.ScanResult result = new RestoreEngine(storage, new ModifyLambdaRegistry()).scan();

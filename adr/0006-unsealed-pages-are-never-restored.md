@@ -42,6 +42,9 @@ Consequences that every component must respect:
    cleanup is not a correctness concern.
 5. A contract test on every backend checks it: write records, restart without
    `fireAllRules()`, and assert that none of them are restored.
+6. Every sealed page — session or merged — ends with a `SafepointRecord`;
+   `compact()` already appends one to each merged page. The restore-side check
+   relies on it.
 
 Chosen option: **Option C**. The storage is the primary guarantee (ADR-0005,
 rule 3: the catalog lists only sealed pages). `RestoreEngine` checks it again:

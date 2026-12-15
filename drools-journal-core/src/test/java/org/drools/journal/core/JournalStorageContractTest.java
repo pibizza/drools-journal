@@ -168,6 +168,56 @@ public abstract class JournalStorageContractTest {
     }
 
     // -------------------------------------------------------------------------
+    // Unsealed pages (ADR-0005 rule 3, ADR-0006)
+    // -------------------------------------------------------------------------
+
+    @Test
+    void scan_recordsAfterLastSafepoint_areNotReturned() {
+        try (JournalStorage storage = createStorage()) {
+            storage.insert(1L, samplePayload());
+            storage.safepoint();                 // sealed page
+            storage.insert(2L, samplePayload()); // open page — never sealed
+
+            try (JournalScanner scanner = storage.scan(0)) {
+                assertThat(((InsertRecord) scanner.next()).factHandleId()).isEqualTo(1L);
+                assertThat(scanner.next()).isInstanceOf(SafepointRecord.class);
+                assertThat(scanner.hasNext()).isFalse();
+            }
+        }
+    }
+
+    @Test
+    void indexStatus_openPage_isNotLive() {
+        try (JournalStorage storage = createStorage()) {
+            storage.insert(1L, samplePayload());
+            storage.safepoint();                 // sealed page
+            storage.insert(2L, samplePayload()); // open page — never sealed
+
+            assertThat(storage.indexStatus().livePageIds()).hasSize(1);
+        }
+    }
+
+    @Test
+    void discardUnsealed_onSameStorage_dropsUnsealedRecordsAndKeepsLaterWork() {
+        try (JournalStorage storage = createStorage()) {
+            storage.insert(1L, samplePayload());
+            storage.safepoint();                 // sealed
+            storage.insert(2L, samplePayload()); // unsealed
+            storage.discardUnsealed();           // a new session starts on this same storage
+            storage.insert(3L, samplePayload());
+            storage.safepoint();                 // must seal fact 3 only, never fact 2
+
+            try (JournalScanner scanner = storage.scan(0)) {
+                assertThat(((InsertRecord) scanner.next()).factHandleId()).isEqualTo(1L);
+                assertThat(scanner.next()).isInstanceOf(SafepointRecord.class);
+                assertThat(((InsertRecord) scanner.next()).factHandleId()).isEqualTo(3L);
+                assertThat(scanner.next()).isInstanceOf(SafepointRecord.class);
+                assertThat(scanner.hasNext()).isFalse();
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // close — idempotency
     // -------------------------------------------------------------------------
 

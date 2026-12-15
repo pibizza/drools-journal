@@ -28,10 +28,11 @@ public final class CatalogIndex implements ChronicleCatalogWriteOps {
 
     private final List<String> livePages = new ArrayList<>();
     private final List<String> retiredPages = new ArrayList<>();
-    private int highestPageCounter;
+    /** Highest page id ever sealed, retired pages included; -1 when nothing was sealed yet. */
+    private int highestPageCounter = -1;
 
     @Override
-    public void pageCreated(final int pageId) {
+    public void pageSealed(final int pageId) {
         livePages.add(String.valueOf(pageId));
         if (pageId > highestPageCounter) {
             highestPageCounter = pageId;
