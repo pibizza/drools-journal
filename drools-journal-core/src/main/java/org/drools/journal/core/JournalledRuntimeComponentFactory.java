@@ -79,6 +79,10 @@ public class JournalledRuntimeComponentFactory extends RuntimeComponentFactoryIm
             kbase.addStatefulSession(session);
         }
 
+        // Every session starts on a fresh page: work left unsealed by a previous session
+        // (crash or close without fireAllRules) is never restored nor resumed (ADR-0006).
+        storage.discardUnsealed();
+
         // the session is restored at startup
         if (!storage.isEmpty()) {
             restore(session, storage, opt.getModifyLambdaRegistry(), strategy);

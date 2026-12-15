@@ -2,6 +2,10 @@
 
 Upstream tracking issue: https://github.com/apache/incubator-kie-drools/issues/6682
 
+**Original design spec:** [`specs/2026-04-09-original-design-spec.md`](specs/2026-04-09-original-design-spec.md)
+(Mark Proctor, 2026-04-09). This document describes the current design; where the
+two disagree, this document and the ADRs in `adr/` are authoritative.
+
 ## Purpose
 
 `drools-journal` provides write-optimised, append-only session durability for Drools,
@@ -245,9 +249,11 @@ All orchestration lives in `JournalledSessionFactory.open()`, decomposed into
 `ReplayFilter` is keyed on `(packageName, ruleName, long[] factHandleIds)` via a private
 `MatchKey` record using `Arrays.equals` / `Arrays.hashCode` for correct array equality.
 
-**Rollback:** records after the last `SafepointRecord` on the final page are discarded
-on incomplete-page crash. Since safepoints always force a page roll, worst-case data
-loss is one page since the last safepoint.
+**Rollback:** an unsealed page is never restored (ADR-0006). The storage never lists it:
+the catalog holds only sealed pages, and every session starts on a fresh page
+(`JournalStorage.discardUnsealed()`). `RestoreEngine` checks again by discarding records
+after the last `SafepointRecord`. Worst-case data loss is the work since the last
+`fireAllRules()`.
 
 ---
 

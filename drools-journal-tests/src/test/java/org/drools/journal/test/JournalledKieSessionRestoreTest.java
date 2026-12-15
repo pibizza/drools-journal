@@ -186,6 +186,30 @@ class JournalledKieSessionRestoreTest {
     }
 
     @Test
+    void restart_insertWithoutFire_isNeverRestoredNorSealedLater() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        KieBase kbase = new KieHelper().addContent(RULE, ResourceType.DRL).build();
+
+        try (KieSession session1 = kbase.newKieSession(null, journalEnv(storage))) {
+            session1.insert(1);
+            session1.fireAllRules();   // sealed
+            session1.insert(2);        // unsealed: no fireAllRules() before the restart
+        }
+
+        // ADR-0006: an unsealed page is never restored...
+        try (KieSession session2 = kbase.newKieSession(null, journalEnv(storage))) {
+            assertThat(session2.getObjects()).singleElement().isEqualTo(1);
+            // ...and a later safepoint must never seal it. No new insert here: a new fact
+            // would reuse the unsealed insert's handle id and hide the leak on restore.
+            session2.fireAllRules();
+        }
+
+        try (KieSession session3 = kbase.newKieSession(null, journalEnv(storage))) {
+            assertThat(session3.getObjects()).singleElement().isEqualTo(1);
+        }
+    }
+
+    @Test
     void endToEnd_firedRuleSurvivesCompaction_restoredSessionDoesNotRefire() {
         InMemoryJournalStorage storage = new InMemoryJournalStorage();
         KieBase kbase = new KieHelper().addContent(RULE, ResourceType.DRL).build();

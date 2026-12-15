@@ -16,7 +16,11 @@
 package org.drools.journal.chronicle.internal;
 
 public interface ChronicleCatalogWriteOps {
-    void pageCreated(int pageId);
+    /**
+     * A session page was closed by a safepoint and is now part of the live sequence.
+     * Pages are registered only when sealed, never when opened (ADR-0005 rule 3, ADR-0006).
+     */
+    void pageSealed(int pageId);
     void compactionPrepare(String preparingPageId, String... replacedPageIds);
     void compactionCommit(String mergedPageId, String... replacedPageIds);
 }

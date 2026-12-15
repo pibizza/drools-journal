@@ -15,9 +15,12 @@
  */
 package org.drools.journal.chronicle;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.Stream;
 
 import net.openhft.chronicle.core.io.IOTools;
 
@@ -86,40 +89,53 @@ public final class ChronicleJournalStorage implements JournalStorage {
         return atPath(path, PageRollStrategies.safepointOnly());
     }
 
+    /**
+     * Opens the journal at {@code path}, creating it if needed. The catalog is the single
+     * source of truth: a page is sealed if and only if the catalog lists it. The session
+     * always starts on page {@code highestSealed + 1}, and any page directory beyond the
+     * last sealed id is unsealed by definition and is deleted (ADR-0006).
+     *
+     * <p>Assumes a single writer per journal: opening a journal that another process is
+     * still writing would delete that process's open page.
+     */
     public static ChronicleJournalStorage atPath(final String path, final PageRollStrategy rollStrategy) {
         Path rootDir = Path.of(path);
         SingleChronicleQueue catalogQueue = openQueue(rootDir.resolve("catalog"));
         CatalogIndex index = CatalogIndex.build(catalogQueue);
 
-        if (index.livePages().isEmpty()) {
-            return createFresh(rootDir, catalogQueue, rollStrategy);
-        }
-        return reopenExisting(rootDir, catalogQueue, index, rollStrategy);
-    }
-
-    private static ChronicleJournalStorage createFresh(final Path rootDir,
-                                                       final SingleChronicleQueue catalogQueue,
-                                                       final PageRollStrategy rollStrategy) {
-        ChronicleCatalogWriteOps catalogWriter = newCatalogWriter(catalogQueue);
-        SingleChronicleQueue pageQueue = openQueue(pageDir(rootDir, "0"));
-        catalogWriter.pageCreated(0);
-        return new ChronicleJournalStorage(rootDir, catalogQueue, catalogWriter,
-                pageQueue, newDataWriter(pageQueue), rollStrategy, 0, "0", -1L, true);
-    }
-
-    private static ChronicleJournalStorage reopenExisting(final Path rootDir,
-                                                          final SingleChronicleQueue catalogQueue,
-                                                          final CatalogIndex index,
-                                                          final PageRollStrategy rollStrategy) {
-        ChronicleCatalogWriteOps catalogWriter = newCatalogWriter(catalogQueue);
-        List<String> livePages = index.livePages();
-        String activePageId = livePages.get(livePages.size() - 1);
-        SingleChronicleQueue pageQueue = openQueue(pageDir(rootDir, activePageId));
-        long queueLastIndex = pageQueue.lastIndex();
-        long lastPos = (queueLastIndex == Long.MIN_VALUE) ? -1L : queueLastIndex;
-        return new ChronicleJournalStorage(rootDir, catalogQueue, catalogWriter,
+        // highestPageCounter() covers every page ever sealed, including retired ones whose
+        // directory is gone, so a retired id is never reused. It is -1 for an empty catalog.
+        int pageId = index.highestPageCounter() + 1;
+        deleteUnsealedPages(rootDir, pageId);
+        String pageIdText = String.valueOf(pageId);
+        SingleChronicleQueue pageQueue = openQueue(pageDir(rootDir, pageIdText));
+        return new ChronicleJournalStorage(rootDir, catalogQueue, newCatalogWriter(catalogQueue),
                 pageQueue, newDataWriter(pageQueue), rollStrategy,
-                index.highestPageCounter(), activePageId, lastPos, false);
+                pageId, pageIdText, -1L, index.livePages().isEmpty());
+    }
+
+    /** Deletes every session page directory with id {@code >= firstUnsealedId}. */
+    private static void deleteUnsealedPages(final Path rootDir, final int firstUnsealedId) {
+        try (Stream<Path> dirs = Files.list(rootDir)) {
+            for (Path dir : (Iterable<Path>) dirs::iterator) {
+                String name = dir.getFileName().toString();
+                if (name.startsWith("page-")
+                        && numericPageId(name.substring("page-".length())) >= firstUnsealedId) {
+                    IOTools.shallowDeleteDirWithFiles(dir.toFile());
+                }
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("Cannot list journal directory " + rootDir, e);
+        }
+    }
+
+    /** Session page ids are integers; merged pages ("m-…") are not and are skipped. */
+    private static int numericPageId(final String id) {
+        try {
+            return Integer.parseInt(id);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
     }
 
     @Override
@@ -186,7 +202,23 @@ public final class ChronicleJournalStorage implements JournalStorage {
         long ts = System.currentTimeMillis();
         sessionWriter.safepoint(seqNo, ts);
         lastWrittenPosition = activeAppender().lastIndexAppended();
+        // The page is sealed: only now does it enter the catalog (ADR-0005 rule 3).
+        catalogWriter.pageSealed(pageIdCounter);
         roll();
+    }
+
+    @Override
+    public void discardUnsealed() {
+        // Drop the unsealed page and start it again, empty, under the same id: the open
+        // page id always stays highestSealed + 1.
+        if (currentRecordCount > 0) {
+            activePageQueue.close();
+            IOTools.shallowDeleteDirWithFiles(pageDir(rootDir, currentPageId).toFile());
+            currentPageBytes = 0;
+            currentRecordCount = 0;
+            activePageQueue = openQueue(pageDir(rootDir, currentPageId));
+            sessionWriter = newDataWriter(activePageQueue);
+        }
     }
 
     @Override
@@ -246,10 +278,15 @@ public final class ChronicleJournalStorage implements JournalStorage {
         currentRecordCount++;
         PageContext ctx = new PageContextSnapshot(record, currentPageBytes, currentRecordCount);
         if (rollStrategy.decide(ctx) == RollDecision.ROLL) {
-            roll();
+            // A roll without a safepoint would create a page that is never sealed, so its
+            // records would silently vanish. Size/count rolling is unsupported (ADR-0005).
+            throw new UnsupportedOperationException(
+                    "PageRollStrategy requested a roll without a safepoint; only "
+                            + "PageRollStrategies.safepointOnly() is supported (ADR-0005)");
         }
     }
 
+    /** Closes the current page and opens the next one. Never touches the catalog. */
     private void roll() {
         activePageQueue.close();
         ++pageIdCounter;
@@ -258,7 +295,6 @@ public final class ChronicleJournalStorage implements JournalStorage {
         currentRecordCount = 0;
         activePageQueue = openQueue(pageDir(rootDir, currentPageId));
         sessionWriter = newDataWriter(activePageQueue);
-        catalogWriter.pageCreated(pageIdCounter);
     }
 
     private static Path pageDir(final Path rootDir, final String pageId) {

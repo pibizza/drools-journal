@@ -28,7 +28,8 @@ type: java
 ## Structure
 
 - Maven modules: `drools-journal-api`, `drools-journal-core`, `drools-journal-chronicle`, `drools-journal-aeron`, `drools-journal-benchmarks`, `drools-journal-tests`
-- `DESIGN.md` — primary design document
+- **Original design spec:** `specs/2026-04-09-original-design-spec.md` — Mark Proctor's founding spec (verbatim copy of the gist). Read it before questioning a core concept (pages, safepoints, restore, compaction); later ADRs override it where they disagree.
+- `DESIGN.md` — primary design document (current design)
 - `HANDOFF.md` — session handover (single file, overwritten each session)
 - `retro-issues.md` — retrospective issue mapping audit trail (single file)
 - `IDEAS.md` — idea log (single file)
@@ -88,6 +89,7 @@ No personal style guide configured — blog entries use `write-blog/defaults/com
 ## Build Commands
 
 - **Always `mvn clean install`** — never run incremental Maven builds. Stale compiled files cause confusing failures.
+- **See every failing test at once** — `mvn clean install -Dmaven.test.failure.ignore=true` runs all modules (Failsafe ITs included) instead of stopping at the first failing module. Use it while tests are expected to be red; the final check is always a plain `mvn clean install`.
 - **Java 21 required** — `maven.compiler.release=21` is set in the parent POM. Builds will fail on Java 17.
 - **Focused test runs** — a single-class run across the reactor needs `-Dsurefire.failIfNoSpecifiedTests=false`, e.g. `mvn -pl drools-journal-core -am clean test -Dtest=FooTest -Dsurefire.failIfNoSpecifiedTests=false`. Without it, `-am` builds sibling modules (e.g. `drools-journal-api`) whose surefire finds no matching test and fails the whole run before the target module compiles.
 

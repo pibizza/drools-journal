@@ -18,7 +18,6 @@ package org.drools.journal.test;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Collection;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -84,12 +83,6 @@ class ChronicleJournalledKieSessionIT {
         return env;
     }
 
-    private static List<String> mergedLivePageIds(final JournalStorage storage) {
-        return storage.indexStatus().livePageIds().stream()
-                .filter(id -> id.startsWith("m-"))
-                .toList();
-    }
-
     private static Environment journalEnv(final JournalStorage storage,
                                           final ModifyLambdaRegistry registry) {
         Environment env = KieServices.get().newEnvironment();
@@ -146,6 +139,33 @@ class ChronicleJournalledKieSessionIT {
     }
 
     @Test
+    void restart_insertWithoutFire_isNeverRestoredNorSealedLater() {
+        KieBase kbase = new KieHelper().addContent(RULE, ResourceType.DRL).build();
+        String journalPath = tempDir.resolve("unsealed-restart").toString();
+
+        try (ChronicleJournalStorage storage = ChronicleJournalStorage.atPath(journalPath);
+             KieSession session1 = kbase.newKieSession(null, journalEnv(storage))) {
+            session1.insert(1);
+            session1.fireAllRules();   // sealed
+            session1.insert(2);        // unsealed: no fireAllRules() before the restart
+        }
+
+        // ADR-0006: an unsealed page is never restored...
+        try (ChronicleJournalStorage storage = ChronicleJournalStorage.atPath(journalPath);
+             KieSession session2 = kbase.newKieSession(null, journalEnv(storage))) {
+            assertThat(session2.getObjects()).singleElement().isEqualTo(1);
+            // ...and a later safepoint must never seal it. No new insert here: a new fact
+            // would reuse the unsealed insert's handle id and hide the leak on restore.
+            session2.fireAllRules();
+        }
+
+        try (ChronicleJournalStorage storage = ChronicleJournalStorage.atPath(journalPath);
+             KieSession session3 = kbase.newKieSession(null, journalEnv(storage))) {
+            assertThat(session3.getObjects()).singleElement().isEqualTo(1);
+        }
+    }
+
+    @Test
     void compactNow_snapshotModeTwice_restoresEachFactOnce() {
         KieBase kbase = new KieHelper().addContent(RULE, ResourceType.DRL).build();
         String journalPath = tempDir.resolve("snapshot-twice").toString();
@@ -159,11 +179,10 @@ class ChronicleJournalledKieSessionIT {
             session.fireAllRules();                       // page "1"
             ((JournalledKieSession) session).compactNow(); // cycle 1: "0" + "1" -> m1
 
-            // Only merged ("m-") pages are checked: Chronicle still lists the open
-            // append page in livePageIds() until #78 is fixed (ADR-0005, rule 3).
-            assertThat(storage.indexStatus().livePageIds()).doesNotContain("0", "1");
-            assertThat(mergedLivePageIds(storage)).hasSize(1);
-            firstMergedPageId = mergedLivePageIds(storage).get(0);
+            // The open page is never live (ADR-0005 rule 3), so only m1 is listed.
+            assertThat(storage.indexStatus().livePageIds()).singleElement()
+                    .satisfies(id -> assertThat(id).startsWith("m-"));
+            firstMergedPageId = storage.indexStatus().livePageIds().get(0);
 
             session.insert(3);
             session.fireAllRules();                       // page "2"
@@ -174,8 +193,8 @@ class ChronicleJournalledKieSessionIT {
         try (ChronicleJournalStorage storage = ChronicleJournalStorage.atPath(journalPath)) {
             // m2 already holds m1's facts, so m1 must be retired (#75).
             assertThat(storage.indexStatus().retiredPageIds()).contains(firstMergedPageId);
-            assertThat(storage.indexStatus().livePageIds()).doesNotContain(firstMergedPageId);
-            assertThat(mergedLivePageIds(storage)).hasSize(1);
+            assertThat(storage.indexStatus().livePageIds()).singleElement()
+                    .satisfies(id -> assertThat(id).startsWith("m-").isNotEqualTo(firstMergedPageId));
 
             // Restore in JOURNAL mode, as in the InMemory SNAPSHOT test: SNAPSHOT restore is #65.
             try (KieSession session = kbase.newKieSession(null, journalEnv(storage))) {

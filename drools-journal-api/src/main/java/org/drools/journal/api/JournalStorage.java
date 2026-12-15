@@ -115,6 +115,16 @@ public interface JournalStorage extends AutoCloseable {
      */
     void safepoint();
 
+    /**
+     * Discards every record appended since the last {@link SafepointRecord} and
+     * makes the next write start on a new page. An unsealed page is never
+     * restored, never resumed and never sealed by a later safepoint (ADR-0006).
+     *
+     * <p>Called when a session starts on this storage, before restore. A no-op
+     * when nothing has been appended since the last safepoint.
+     */
+    void discardUnsealed();
+
 
     // -------------------------------------------------------------------------
     // Read API
@@ -161,7 +171,11 @@ public interface JournalStorage extends AutoCloseable {
     /**
      * Writes a merged page produced by compaction. The page is stored in the
      * journal but is not part of the live page sequence until the caller calls
-     * {@link #compactionCommit} followed by {@link #safepoint()}.
+     * {@link #compactionCommit}.
+     *
+     * <p>{@code records} must end with a {@link SafepointRecord}: every sealed page,
+     * session or merged, ends with one, and restore discards records after the last
+     * safepoint (ADR-0006).
      *
      * @param pageId  the unique identifier for the merged page
      * @param records the live records to include in the merged page

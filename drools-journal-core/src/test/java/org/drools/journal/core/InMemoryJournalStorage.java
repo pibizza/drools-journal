@@ -126,6 +126,15 @@ public class InMemoryJournalStorage implements JournalStorage {
         
     }
 
+    @Override
+    public synchronized void discardUnsealed() {
+        checkOpen();
+        // An empty open page is already a fresh page: keep it, so page ids don't shift.
+        if (!currentPage.records.isEmpty()) {
+            currentPage = new Page(String.valueOf(pageCounter++));
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Read API
     // -------------------------------------------------------------------------

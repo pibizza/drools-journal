@@ -33,9 +33,9 @@ class CatalogIndexTest {
     void pagesOnly_returnsAllInOrder() {
         try (SingleChronicleQueue catalog = SingleChronicleQueueBuilder.binary(tempDir.resolve("catalog")).build()) {
             ChronicleCatalogWriteOps writer = catalog.acquireAppender().methodWriter(ChronicleCatalogWriteOps.class);
-            writer.pageCreated(0);
-            writer.pageCreated(1);
-            writer.pageCreated(2);
+            writer.pageSealed(0);
+            writer.pageSealed(1);
+            writer.pageSealed(2);
 
             CatalogIndex index = CatalogIndex.build(catalog);
             assertThat(index.livePages()).containsExactly("0", "1", "2");
@@ -47,9 +47,9 @@ class CatalogIndexTest {
     void compactionCommit_splicesReplacedPages() {
         try (SingleChronicleQueue catalog = SingleChronicleQueueBuilder.binary(tempDir.resolve("catalog")).build()) {
             ChronicleCatalogWriteOps writer = catalog.acquireAppender().methodWriter(ChronicleCatalogWriteOps.class);
-            writer.pageCreated(0);
-            writer.pageCreated(1);
-            writer.pageCreated(2);
+            writer.pageSealed(0);
+            writer.pageSealed(1);
+            writer.pageSealed(2);
             writer.compactionPrepare("m-1", "0", "1");
             writer.compactionCommit("m-1", "0", "1");
 
@@ -63,8 +63,8 @@ class CatalogIndexTest {
     void prepareWithoutCommit_leavesOriginalPages() {
         try (SingleChronicleQueue catalog = SingleChronicleQueueBuilder.binary(tempDir.resolve("catalog")).build()) {
             ChronicleCatalogWriteOps writer = catalog.acquireAppender().methodWriter(ChronicleCatalogWriteOps.class);
-            writer.pageCreated(0);
-            writer.pageCreated(1);
+            writer.pageSealed(0);
+            writer.pageSealed(1);
 
             CatalogIndex index = CatalogIndex.build(catalog);
             assertThat(index.livePages()).containsExactly("0", "1");
@@ -75,10 +75,10 @@ class CatalogIndexTest {
     void twoRoundsOfCompaction_resolveCorrectly() {
         try (SingleChronicleQueue catalog = SingleChronicleQueueBuilder.binary(tempDir.resolve("catalog")).build()) {
             ChronicleCatalogWriteOps writer = catalog.acquireAppender().methodWriter(ChronicleCatalogWriteOps.class);
-            writer.pageCreated(0);
-            writer.pageCreated(1);
-            writer.pageCreated(2);
-            writer.pageCreated(3);
+            writer.pageSealed(0);
+            writer.pageSealed(1);
+            writer.pageSealed(2);
+            writer.pageSealed(3);
             writer.compactionCommit("m-1", "0", "1");
             writer.compactionCommit("m-2", "m-1", "2");
 
@@ -91,10 +91,10 @@ class CatalogIndexTest {
     void nonAdjacentMerge_splicesAtFirstReplacedPosition() {
         try (SingleChronicleQueue catalog = SingleChronicleQueueBuilder.binary(tempDir.resolve("catalog")).build()) {
             ChronicleCatalogWriteOps writer = catalog.acquireAppender().methodWriter(ChronicleCatalogWriteOps.class);
-            writer.pageCreated(0);
-            writer.pageCreated(1);
-            writer.pageCreated(2);
-            writer.pageCreated(3);
+            writer.pageSealed(0);
+            writer.pageSealed(1);
+            writer.pageSealed(2);
+            writer.pageSealed(3);
             writer.compactionCommit("m-1", "0", "2");
 
             CatalogIndex index = CatalogIndex.build(catalog);
@@ -103,13 +103,13 @@ class CatalogIndexTest {
     }
 
     @Test
-    void pageCreatedAfterCompaction_appendsAtEnd() {
+    void pageSealedAfterCompaction_appendsAtEnd() {
         try (SingleChronicleQueue catalog = SingleChronicleQueueBuilder.binary(tempDir.resolve("catalog")).build()) {
             ChronicleCatalogWriteOps writer = catalog.acquireAppender().methodWriter(ChronicleCatalogWriteOps.class);
-            writer.pageCreated(0);
-            writer.pageCreated(1);
+            writer.pageSealed(0);
+            writer.pageSealed(1);
             writer.compactionCommit("m-1", "0", "1");
-            writer.pageCreated(2);
+            writer.pageSealed(2);
 
             CatalogIndex index = CatalogIndex.build(catalog);
             assertThat(index.livePages()).containsExactly("m-1", "2");
@@ -121,7 +121,7 @@ class CatalogIndexTest {
     void singlePage_returnsSingletonList() {
         try (SingleChronicleQueue catalog = SingleChronicleQueueBuilder.binary(tempDir.resolve("catalog")).build()) {
             ChronicleCatalogWriteOps writer = catalog.acquireAppender().methodWriter(ChronicleCatalogWriteOps.class);
-            writer.pageCreated(0);
+            writer.pageSealed(0);
 
             CatalogIndex index = CatalogIndex.build(catalog);
             assertThat(index.livePages()).containsExactly("0");
@@ -134,7 +134,7 @@ class CatalogIndexTest {
         try (SingleChronicleQueue catalog = SingleChronicleQueueBuilder.binary(tempDir.resolve("catalog")).build()) {
             CatalogIndex index = CatalogIndex.build(catalog);
             assertThat(index.livePages()).isEmpty();
-            assertThat(index.highestPageCounter()).isEqualTo(0);
+            assertThat(index.highestPageCounter()).isEqualTo(-1);
         }
     }
 }

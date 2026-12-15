@@ -180,19 +180,11 @@ public class CompactionCoordinator {
         // contribution everywhere, not just on its insert page.
         final Map<Long, List<String>> factToPages = new HashMap<>();
         final List<JournalRecord> pending = new ArrayList<>();
-        String lastPageId = null;
 
         try (JournalScanner scanner = storage.scan(0)) {
             while (scanner.hasNext()) {
                 final JournalRecord record = scanner.next();
                 final String pageId = scanner.currentPageId();
-
-                // Physical page boundary (size-triggered roll, no SafepointRecord)
-                if (!pageId.equals(lastPageId) && lastPageId != null) {
-                	flushPageLiveness(lastPageId, pending, liveness, factToPages);
-                    pending.clear();
-                }
-                lastPageId = pageId;
 
                 if (record instanceof SafepointRecord) {
                 	flushPageLiveness(pageId, pending, liveness, factToPages);
@@ -276,20 +268,10 @@ public class CompactionCoordinator {
         final List<JournalRecord> mergedLive = new ArrayList<>();
 
         try (JournalScanner scanner = storage.scan(0)) {
-            String lastPageId = null;
             final List<JournalRecord> pageBuffer = new ArrayList<>();
             while (scanner.hasNext()) {
                 final JournalRecord record = scanner.next();
                 final String pageId = scanner.currentPageId();
-
-                // Physical page boundary (size-triggered roll)
-                if (!pageId.equals(lastPageId) && lastPageId != null) {
-                    if (pageIds.contains(lastPageId)) {
-                        mergedLive.addAll(pageBuffer);
-                    }
-                    pageBuffer.clear();
-                }
-                lastPageId = pageId;
 
                 if (record instanceof SafepointRecord) {
                     if (pageIds.contains(pageId)) {
