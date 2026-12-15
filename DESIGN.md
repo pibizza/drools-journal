@@ -2,6 +2,10 @@
 
 Upstream tracking issue: https://github.com/apache/incubator-kie-drools/issues/6682
 
+**Original design spec:** [`specs/2026-04-09-original-design-spec.md`](specs/2026-04-09-original-design-spec.md)
+(Mark Proctor, 2026-04-09). This document describes the current design; where the
+two disagree, this document and the ADRs in `adr/` are authoritative.
+
 ## Purpose
 
 `drools-journal` provides write-optimised, append-only session durability for Drools,

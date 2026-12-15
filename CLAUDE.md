@@ -28,7 +28,8 @@ type: java
 ## Structure
 
 - Maven modules: `drools-journal-api`, `drools-journal-core`, `drools-journal-chronicle`, `drools-journal-aeron`, `drools-journal-benchmarks`, `drools-journal-tests`
-- `DESIGN.md` — primary design document
+- **Original design spec:** `specs/2026-04-09-original-design-spec.md` — Mark Proctor's founding spec (verbatim copy of the gist). Read it before questioning a core concept (pages, safepoints, restore, compaction); later ADRs override it where they disagree.
+- `DESIGN.md` — primary design document (current design)
 - `HANDOFF.md` — session handover (single file, overwritten each session)
 - `retro-issues.md` — retrospective issue mapping audit trail (single file)
 - `IDEAS.md` — idea log (single file)
