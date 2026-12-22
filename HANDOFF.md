@@ -1,58 +1,50 @@
 # Session Handover — drools-journal
 
-**Date:** 2026-12-15
-**Branch:** `fix/78-chronicle-sealed-pages-only` — #78 code, ADR-0006 and this
-handover; PR into `main` opened and merged at session end.
+**Date:** 2026-12-22
+**Branch:** `fix/65-tms-journal-consistency` — pushed; PR not opened yet (more #65 work to come).
 
 ---
 
 ## What Changed This Session
 
-- **Workflow:** epic branches dropped (#80, #81, #82). One branch per issue from
-  `main`; handover and docs travel on the issue branch; `main` is protected
-  (PRs only). #38 is a tracking checklist; `design/JOURNAL.md` is historical.
-  20 merged branches deleted.
-- **#78 done.** ADR-0006: an unsealed page is never restored (storage guarantees
-  it, restore checks again). Chronicle writes `pageSealed` only at the safepoint;
-  `atPath()` starts at `highestPageCounter() + 1` and deletes later page dirs;
-  size/count rolls throw. `JournalStorage.discardUnsealed()` runs at session
-  start. `RestoreEngine` discards records after the last safepoint. Every sealed
-  page ends with a `SafepointRecord`. 191 tests green.
-- **Original spec** copied verbatim to `specs/2026-04-09-original-design-spec.md`,
-  linked from CLAUDE.md and DESIGN.md.
+- **#65 re-scoped** (issue body rewritten): its premise is obsolete since #72; it now
+  tracks four problems in how TMS activity reaches the journal.
+- **(1) done — 691d88b:** a plain `insert()` from a consequence is no longer journaled
+  as logical (decided from the handle's `JUSTIFIED` `EqualityKey`).
+- **(2) done — 457b60d:** `RuleMatchRecord.justifiedFactHandleIds`, filled in
+  `afterMatchFired` from the match's TMS logical dependencies; restore wires every
+  justification and skips those whose match doesn't re-form (fixes the restore NPE).
+  `drools-journal-core` now depends on `drools-tms`.
+- **Rejected:** a global `KnowledgeHelperFactory` hook — use per-session events.
 
 ---
 
 ## Where to Start Next
 
-**#65** (SNAPSHOT restore: surviving logical facts as plain facts) on
-`feat/65-…` from `main`, then #62 → #63. #74 and #76 need discussion before code.
+#65 point 3, dead matches in compaction. Source: `RuleEventListener.onDeleteMatch`
+(`kie-internal`): fires for fired matches, not for an explicit delete of a logical
+fact. Ignore never-fired matches; a re-fired match has several journal ids for one
+tuple. Needs a new journal fact "match M dead" → `CompactionCoordinator.isDead`.
+Then point 4 (verify with a test), SNAPSHOT spec update (B.1/B.4/A.3), PR.
 
 ---
 
-## Open Items / Notes
+## Open Items
 
-- 7 branches to check: `refactor/object-storage-strategy-payload` (2 unmerged
-  commits), `refactor/remove-journalled-entry-point` (1), `refactor/test-naming`
-  (1), each with a worktree in `.worktrees/`; local-only
-  `chore/gitignore-local-settings`, `feat/35-external-ref-load`,
-  `feat/37-journal-benchmarks`, `refactor/semantic-write-api`.
-- DESIGN.md: Restore Phase 0 still describes scanning compaction records
-  (superseded by the catalog, #56); the Chronicle section still says "One
-  Chronicle Queue instance per session directory" (stale since ADR-0002).
-- ADR-0003 is *Proposed* in the file but *Accepted* in INDEX.md.
-- Chronicle `atPath()` assumes one writer per journal (it deletes unsealed page
-  dirs on open).
-- #55 (catalogWriter concurrency): unchanged.
+- Untracked spike files in `drools-journal-tests`: `SpikePerson`, `TmsJournalSpikeTest`,
+  `TmsEventsSpikeTest` — experiment reference; delete before the PR.
+- Optional cleanup: `InsertRecord.justifyingRuleMatchId` is now redundant.
+- Everything else unchanged — `git show a49e2ec:HANDOFF.md`.
 
 ---
 
-## References (locate on demand)
+## References
 
 | What | Path |
 |------|------|
-| Original design spec | `specs/2026-04-09-original-design-spec.md` |
-| Unsealed-page invariant | `adr/0006-unsealed-pages-are-never-restored.md` |
-| Page model | `adr/0005-one-logical-page-equals-one-physical-page.md` |
-| Chronicle storage | `drools-journal-chronicle/.../ChronicleJournalStorage.java` |
-| Latest blog | `blog/2026-12-15-PaoloB01-unsealed-page-never-restored.md` |
+| #65 scope | `gh issue view 65` |
+| Experiments and findings | `blog/2026-12-22-PaoloB01-justification-nobody-wrote.md` |
+| Journal write side | `drools-journal-core/.../JournallingRuntimeEventListener.java` |
+| Restore wiring | `JournalledRuntimeComponentFactory.wireTms` |
+| Compaction liveness | `CompactionCoordinator.isDead` |
+| SNAPSHOT spec | `specs/2026-10-05-snapshot-mode-design.md` |
