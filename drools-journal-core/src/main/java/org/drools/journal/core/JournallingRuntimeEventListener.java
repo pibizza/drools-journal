@@ -17,6 +17,7 @@ package org.drools.journal.core;
 
 import java.util.List;
 
+import org.drools.core.common.EqualityKey;
 import org.drools.core.common.InternalFactHandle;
 import org.drools.journal.api.JournalStorage;
 import org.drools.journal.api.ObjectStorageStrategy;
@@ -51,14 +52,23 @@ public class JournallingRuntimeEventListener implements RuleRuntimeEventListener
 
     // --- RuleRuntimeEventListener ---
 
+    // A fact is logical when the TMS justified it (insertLogical), not merely because a rule is
+    // firing: a plain insert() from a consequence is a stated fact. The TMS sets the JUSTIFIED
+    // EqualityKey before propagating the insert, so it is already visible here; the firing
+    // activation is only needed to name the justifying match.
     @Override
     public void objectInserted(final ObjectInsertedEvent event) {
         InternalFactHandle handle = (InternalFactHandle) event.getFactHandle();
-        if (currentActivationId >= 0) {
+        if (isJustified(handle) && currentActivationId >= 0) {
             journal.insertLogical(handle.getId(), strategy.store(event.getObject(), handle), currentActivationId);
         } else {
             journal.insert(handle.getId(), strategy.store(event.getObject(), handle));
         }
+    }
+
+    private static boolean isJustified(final InternalFactHandle handle) {
+        EqualityKey key = handle.getEqualityKey();
+        return key != null && key.getStatus() == EqualityKey.JUSTIFIED;
     }
 
     public void stageModify(final String lambdaClassRef, final Object[] params) {

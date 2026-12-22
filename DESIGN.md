@@ -140,7 +140,10 @@ Implements `RuleRuntimeEventListener`. Installed on the session after constructi
 `JournalledSessionFactory`; during restore it is simply not installed, allowing Rete
 re-propagation without journal side-effects. Handles `objectInserted` → `InsertRecord`,
 `objectDeleted` → `RetractRecord`, `objectUpdated` → full `InsertRecord` snapshot.
-Manages `currentActivationId` (set/cleared around each rule firing) for logical inserts.
+An insert is journaled as logical only when its fact handle carries a `JUSTIFIED`
+`EqualityKey` (set by the TMS for `insertLogical`); a plain `insert()` from a consequence
+is a stated fact. `currentActivationId` (set/cleared around each rule firing) names the
+justifying match of a logical insert.
 Serialisation delegated to `JournalPayloadBuilder`, which also provides
 `deserialize(Payload) → Object` for restore.
 

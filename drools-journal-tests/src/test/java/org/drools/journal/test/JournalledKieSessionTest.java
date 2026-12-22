@@ -64,6 +64,16 @@ class JournalledKieSessionTest {
             end
             """;
 
+    private static final String PLAIN_INSERT_RULE = """
+            package org.drools.journal.test
+            rule "PlainInserter"
+            when
+                $i: Integer()
+            then
+                insert("plain");
+            end
+            """;
+
     private static Environment journalEnv(final JournalStorage storage) {
         Environment env = KieServices.get().newEnvironment();
         env.set(DurableSessionOption.PROPERTY_NAME, DurableSessionOption.newSession()
@@ -178,6 +188,24 @@ class JournalledKieSessionTest {
                 INSERT  id=1  Integer(42)
                 INSERT  id=2  logical  justifiedBy=1  String(hello)
                 MATCH  id=1  pkg=org.drools.journal.test  rule=LogicalInserter  facts=[1]
+                SAFEPOINT  seq=0
+                """);
+    }
+
+    @Test
+    void insert_duringRuleFiring_recordsPlainInsertWithoutJustification() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+
+        try (KieSession session = new KieHelper().addContent(PLAIN_INSERT_RULE, ResourceType.DRL)
+                .build().newKieSession(null, journalEnv(storage))) {
+            session.insert(42);
+            session.fireAllRules();
+        }
+
+        assertThat(storage).hasToString("""
+                INSERT  id=1  Integer(42)
+                INSERT  id=2  String(plain)
+                MATCH  id=1  pkg=org.drools.journal.test  rule=PlainInserter  facts=[1]
                 SAFEPOINT  seq=0
                 """);
     }

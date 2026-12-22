@@ -59,6 +59,16 @@ class JournalledKieSessionRestoreTest {
             end
             """;
 
+    private static final String PLAIN_INSERT_RULE = """
+            package org.drools.journal.test
+            rule "PlainInserter"
+            when
+                $i: Integer()
+            then
+                insert("plain");
+            end
+            """;
+
     private static Environment journalEnv(final JournalStorage storage) {
         Environment env = KieServices.get().newEnvironment();
         env.set(DurableSessionOption.PROPERTY_NAME, DurableSessionOption.newSession()
@@ -298,6 +308,25 @@ class JournalledKieSessionRestoreTest {
             session.delete(session.getFactHandle(integer));
             session.fireAllRules();
             assertThat(session.getObjects()).isEmpty();
+        }
+    }
+
+    @Test
+    void endToEnd_plainInsertFromRuleThenRestore_deletingTriggerKeepsInsertedFact() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        KieBase kbase = new KieHelper().addContent(PLAIN_INSERT_RULE, ResourceType.DRL).build();
+
+        try (KieSession session1 = kbase.newKieSession(null, journalEnv(storage))) {
+            session1.insert(42);
+            session1.fireAllRules();   // rule inserts "plain" as a stated (non-logical) fact
+        }
+
+        try (KieSession session2 = kbase.newKieSession(null, journalEnv(storage))) {
+            Object integer = session2.getObjects(o -> o instanceof Integer).iterator().next();
+            session2.delete(session2.getFactHandle(integer));
+            session2.fireAllRules();
+            // A stated fact does not depend on the match that inserted it.
+            assertThat(session2.getObjects()).singleElement().isEqualTo("plain");
         }
     }
 }
