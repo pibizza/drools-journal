@@ -38,8 +38,10 @@ import org.kie.api.runtime.rule.Match;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -191,14 +193,22 @@ public class JournalledRuntimeComponentFactory extends RuntimeComponentFactoryIm
 		session.fireAllRules(replayFilter);
 	}
 
-	//last steo we restore the tms links in the truth management system. 
+	// Last step: restore every recorded justification of the surviving logical facts.
+	// A justification is wired only if its match re-formed during re-propagation: a recorded
+	// justifier that died before the restart (its tuple no longer matches) is skipped, and the
+	// fact stands on its other justifications. The same live match is wired once per fact — a
+	// match that re-fired is recorded under several ids for the same rule and tuple.
     private static void wireTms(final TruthMaintenanceSystem tms,
                                 final RestoreEngine.ScanResult scanResult,
                                 final Map<Long, FactHandle> oldToNew,
                                 final ReplayFilter replayFilter) {
 
+        Map<Long, Set<Match>> wired = new HashMap<>();
         for (RestoreEngine.PendingTmsLink link : scanResult.pendingTmsLinks()) {
             RuleMatchRecord justifier = scanResult.firedMatchesById().get(link.justifyingRuleMatchId());
+            if (justifier == null) {
+                continue;
+            }
             long[] newIds = new long[justifier.factHandleIds().length];
             for (int i = 0; i < justifier.factHandleIds().length; i++) {
                 FactHandle h = oldToNew.get(justifier.factHandleIds()[i]);
@@ -206,8 +216,15 @@ public class JournalledRuntimeComponentFactory extends RuntimeComponentFactoryIm
             }
             Match cachedMatch = replayFilter.getCachedMatch(
                     justifier.packageName(), justifier.ruleName(), newIds);
-            Object logicalObject = scanResult.survivingFacts().get(link.factHandleId());
-            tms.insertPositive(logicalObject, (InternalMatch) cachedMatch);
+            if (cachedMatch == null) {
+                continue;
+            }
+            Set<Match> factJustifiers = wired.computeIfAbsent(link.factHandleId(),
+                    k -> Collections.newSetFromMap(new IdentityHashMap<>()));
+            if (factJustifiers.add(cachedMatch)) {
+                Object logicalObject = scanResult.survivingFacts().get(link.factHandleId());
+                tms.insertPositive(logicalObject, (InternalMatch) cachedMatch);
+            }
         }
     }
 

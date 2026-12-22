@@ -73,6 +73,11 @@
       <groupId>org.drools</groupId>
       <artifactId>drools-kiesession</artifactId>
     </dependency>
+    <dependency>
+      <!-- logical dependencies of a fired match (justifications), read in afterMatchFired -->
+      <groupId>org.drools</groupId>
+      <artifactId>drools-tms</artifactId>
+    </dependency>
 
     <dependency>
       <groupId>org.junit.jupiter</groupId>

@@ -64,6 +64,17 @@ class JournalledKieSessionTest {
             end
             """;
 
+    private static final String ADULT_RULE = """
+            package org.drools.journal.test
+            import org.drools.journal.test.Person
+            rule "Adult"
+            when
+                $p: Person(age >= 18)
+            then
+                drools.insertLogical("adult present");
+            end
+            """;
+
     private static final String PLAIN_INSERT_RULE = """
             package org.drools.journal.test
             rule "PlainInserter"
@@ -187,7 +198,30 @@ class JournalledKieSessionTest {
         assertThat(storage).hasToString("""
                 INSERT  id=1  Integer(42)
                 INSERT  id=2  logical  justifiedBy=1  String(hello)
-                MATCH  id=1  pkg=org.drools.journal.test  rule=LogicalInserter  facts=[1]
+                MATCH  id=1  pkg=org.drools.journal.test  rule=LogicalInserter  facts=[1]  justifies=[2]
+                SAFEPOINT  seq=0
+                """);
+    }
+
+    @Test
+    void insertLogical_twoMatchesInsertEqualObject_eachMatchRecordsTheJustifiedFact() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+
+        try (KieSession session = new KieHelper().addContent(ADULT_RULE, ResourceType.DRL)
+                .build().newKieSession(null, journalEnv(storage))) {
+            session.insert(new Person("A1", 20));
+            session.insert(new Person("A2", 30));
+            session.fireAllRules();
+        }
+
+        // The second insertLogical adds a justification to the existing fact without an
+        // objectInserted event: only the match record can carry it.
+        assertThat(storage).hasToString("""
+                INSERT  id=1  Person(A1:20)
+                INSERT  id=2  Person(A2:30)
+                INSERT  id=3  logical  justifiedBy=1  String(adult present)
+                MATCH  id=1  pkg=org.drools.journal.test  rule=Adult  facts=[1]  justifies=[3]
+                MATCH  id=2  pkg=org.drools.journal.test  rule=Adult  facts=[2]  justifies=[3]
                 SAFEPOINT  seq=0
                 """);
     }

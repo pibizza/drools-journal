@@ -20,14 +20,29 @@ package org.drools.journal.api;
  * referenced by logical {@link InsertRecord}s to identify their justifying
  * activation.
  *
- * @param id            auto-incrementing session-scoped counter assigned at write time
- * @param packageName   package namespace of the rule that fired
- * @param ruleName      name of the rule that fired
- * @param factHandleIds tuple of fact handle IDs that matched the rule's conditions
+ * <p>{@code justifiedFactHandleIds} lists every logical fact this firing justifies.
+ * It is the only place a <em>further</em> justification is recorded: when a match
+ * logically inserts an object equal to an existing logical fact, the TMS adds the
+ * justification without an insert event, so no {@link InsertRecord} is written.
+ *
+ * @param id                     auto-incrementing session-scoped counter assigned at write time
+ * @param packageName            package namespace of the rule that fired
+ * @param ruleName               name of the rule that fired
+ * @param factHandleIds          tuple of fact handle IDs that matched the rule's conditions
+ * @param justifiedFactHandleIds IDs of the logical facts this firing justifies; empty if none
  */
 public record RuleMatchRecord(
         long id,
         String packageName,
         String ruleName,
-        long[] factHandleIds) implements JournalRecord {
+        long[] factHandleIds,
+        long[] justifiedFactHandleIds) implements JournalRecord {
+
+    private static final long[] NONE = new long[0];
+
+    /** A firing that justifies no logical fact. */
+    public RuleMatchRecord(final long id, final String packageName, final String ruleName,
+                           final long[] factHandleIds) {
+        this(id, packageName, ruleName, factHandleIds, NONE);
+    }
 }

@@ -20,6 +20,6 @@ public interface ChronicleDataWriteOps {
     void insertLogical(long factHandleId, byte[] payload, long justifyingRuleMatchId);
     void retract(long factHandleId);
     void modify(long factHandleId, String lambdaClassRef, byte[] parameters);
-    void ruleMatch(long id, String packageName, String ruleName, long[] factHandleIds);
+    void ruleMatch(long id, String packageName, String ruleName, long[] factHandleIds, long[] justifiedFactHandleIds);
     void safepoint(long sequenceNo, long timestamp);
 }

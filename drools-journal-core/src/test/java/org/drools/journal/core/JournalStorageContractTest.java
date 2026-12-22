@@ -299,6 +299,20 @@ public abstract class JournalStorageContractTest {
                 assertThat(record.packageName()).isEqualTo("org.example");
                 assertThat(record.ruleName()).isEqualTo("myRule");
                 assertThat(record.factHandleIds()).containsExactly(1L, 2L);
+                assertThat(record.justifiedFactHandleIds()).isEmpty();
+            }
+        }
+    }
+
+    @Test
+    void ruleMatch_withJustifiedFacts_preservesJustifiedIdsInScan() {
+        try (JournalStorage storage = createStorage()) {
+            storage.ruleMatch(3L, "org.example", "myRule", new long[]{1L}, new long[]{7L, 8L});
+            storage.safepoint();
+            try (JournalScanner scanner = storage.scan(0)) {
+                RuleMatchRecord record = (RuleMatchRecord) scanner.next();
+                assertThat(record.factHandleIds()).containsExactly(1L);
+                assertThat(record.justifiedFactHandleIds()).containsExactly(7L, 8L);
             }
         }
     }

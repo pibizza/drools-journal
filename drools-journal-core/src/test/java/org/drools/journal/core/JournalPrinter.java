@@ -68,10 +68,18 @@ public final class JournalPrinter {
     }
 
     private static String renderMatch(final RuleMatchRecord r) {
-        String facts = Arrays.stream(r.factHandleIds())
+        String line = "MATCH  id=" + r.id() + "  pkg=" + r.packageName() + "  rule=" + r.ruleName()
+                + "  facts=" + renderIds(r.factHandleIds());
+        if (r.justifiedFactHandleIds().length > 0) {
+            line += "  justifies=" + renderIds(r.justifiedFactHandleIds());
+        }
+        return line;
+    }
+
+    private static String renderIds(final long[] ids) {
+        return Arrays.stream(ids)
                 .mapToObj(Long::toString)
                 .collect(Collectors.joining(",", "[", "]"));
-        return "MATCH  id=" + r.id() + "  pkg=" + r.packageName() + "  rule=" + r.ruleName() + "  facts=" + facts;
     }
 
     private static String renderPayload(final InsertRecord r) {

@@ -55,8 +55,9 @@ public final class ChronicleDataRecordHandler implements ChronicleDataWriteOps {
     }
 
     @Override
-    public void ruleMatch(final long id, final String packageName, final String ruleName, final long[] factHandleIds) {
-        pending = new RuleMatchRecord(id, packageName, ruleName, factHandleIds);
+    public void ruleMatch(final long id, final String packageName, final String ruleName, final long[] factHandleIds,
+                          final long[] justifiedFactHandleIds) {
+        pending = new RuleMatchRecord(id, packageName, ruleName, factHandleIds, justifiedFactHandleIds);
     }
 
     @Override

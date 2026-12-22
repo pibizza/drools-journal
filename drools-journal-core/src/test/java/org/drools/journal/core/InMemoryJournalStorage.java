@@ -95,9 +95,10 @@ public class InMemoryJournalStorage implements JournalStorage {
 
     @Override
     public synchronized long ruleMatch(final long id, final String packageName,
-                                       final String ruleName, final long[] factHandleIds) {
+                                       final String ruleName, final long[] factHandleIds,
+                                       final long[] justifiedFactHandleIds) {
         checkOpen();
-        return append(new RuleMatchRecord(id, packageName, ruleName, factHandleIds));
+        return append(new RuleMatchRecord(id, packageName, ruleName, factHandleIds, justifiedFactHandleIds));
     }
 
     @Override

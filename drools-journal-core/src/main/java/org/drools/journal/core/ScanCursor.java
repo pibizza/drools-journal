@@ -2,8 +2,10 @@ package org.drools.journal.core;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.drools.journal.api.InsertRecord;
 import org.drools.journal.api.JournalRecord;
@@ -21,7 +23,7 @@ public class ScanCursor {
     private final ModifyLambdaRegistry lambdaRegistry;
 	private final ObjectStorageStrategy strategy;
 	private final Map<Long, Object> survivingFacts;
-	private final List<PendingTmsLink> pendingTmsLinks;
+	private final Set<PendingTmsLink> pendingTmsLinks;
 	private final List<RuleMatchRecord> firedMatches;
 	private final Map<Long, RuleMatchRecord> firedMatchesById;
 
@@ -31,7 +33,7 @@ public class ScanCursor {
 				this.strategy = strategy;
 	        survivingFacts = new HashMap<>();
 	        firedMatches = new ArrayList<>();
-	        pendingTmsLinks = new ArrayList<>();
+	        pendingTmsLinks = new LinkedHashSet<>();
 	        firedMatchesById = new HashMap<>();
     }
 
@@ -41,7 +43,7 @@ public class ScanCursor {
         } else if (record instanceof InsertRecord insert) {
             survivingFacts.put(insert.factHandleId(), strategy.load(insert.payload()));
             if (insert.logical()) {
-                pendingTmsLinks.add(new PendingTmsLink(insert.factHandleId(), insert.justifyingRuleMatchId()));
+                addTmsLink(new PendingTmsLink(insert.factHandleId(), insert.justifyingRuleMatchId()));
             }
         } else if (record instanceof RetractRecord retract) {
             survivingFacts.remove(retract.factHandleId());
@@ -49,6 +51,11 @@ public class ScanCursor {
         } else if (record instanceof RuleMatchRecord match) {
             firedMatches.add(match);
             firedMatchesById.put(match.id(), match);
+            // Every logical fact this firing justified — the only record of a justification
+            // added to an already-existing logical fact.
+            for (long justified : match.justifiedFactHandleIds()) {
+                addTmsLink(new PendingTmsLink(justified, match.id()));
+            }
         } else if (record instanceof ModifyRecord modify) {
             ModifyLambda lambda = lambdaRegistry.lookup(modify.lambdaClassRef());
             Object fact = survivingFacts.get(modify.factHandleId());
@@ -59,8 +66,14 @@ public class ScanCursor {
         }
 
 	}
-	
+
+	// The first justification is recorded twice (on the logical insert and on its match);
+	// the set keeps one link per (fact, match).
+	private void addTmsLink(final PendingTmsLink link) {
+		pendingTmsLinks.add(link);
+	}
+
 	public ScanResult getScanResult() {
-		return new ScanResult(survivingFacts, firedMatches, pendingTmsLinks, firedMatchesById);
+		return new ScanResult(survivingFacts, firedMatches, new ArrayList<>(pendingTmsLinks), firedMatchesById);
 	}
 }

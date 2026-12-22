@@ -59,6 +59,17 @@ class JournalledKieSessionRestoreTest {
             end
             """;
 
+    private static final String ADULT_RULE = """
+            package org.drools.journal.test
+            import org.drools.journal.test.Person
+            rule "Adult"
+            when
+                $p: Person(age >= 18)
+            then
+                drools.insertLogical("adult present");
+            end
+            """;
+
     private static final String PLAIN_INSERT_RULE = """
             package org.drools.journal.test
             rule "PlainInserter"
@@ -328,5 +339,59 @@ class JournalledKieSessionRestoreTest {
             // A stated fact does not depend on the match that inserted it.
             assertThat(session2.getObjects()).singleElement().isEqualTo("plain");
         }
+    }
+
+    @Test
+    void endToEnd_twoJustificationsThenRestore_killingOneKeepsLogicalFact() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        KieBase kbase = new KieHelper().addContent(ADULT_RULE, ResourceType.DRL).build();
+
+        try (KieSession session1 = kbase.newKieSession(null, journalEnv(storage))) {
+            session1.insert(new Person("A1", 20));
+            session1.insert(new Person("A2", 30));
+            session1.fireAllRules();   // "adult present" justified by both matches
+        }
+
+        try (KieSession session2 = kbase.newKieSession(null, journalEnv(storage))) {
+            Person a1 = personNamed(session2, "A1");
+            a1.setAge(10);
+            session2.update(session2.getFactHandle(a1), a1);
+            session2.fireAllRules();
+            // A2 still justifies the logical fact.
+            assertThat(session2.getObjects(o -> o instanceof String)).singleElement().isEqualTo("adult present");
+        }
+    }
+
+    @Test
+    void endToEnd_firstJustificationDiesThenRestore_logicalFactRestoredFromTheSecond() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        KieBase kbase = new KieHelper().addContent(ADULT_RULE, ResourceType.DRL).build();
+
+        try (KieSession session1 = kbase.newKieSession(null, journalEnv(storage))) {
+            Person a1 = new Person("A1", 20);
+            FactHandle handle1 = session1.insert(a1);
+            session1.insert(new Person("A2", 30));
+            session1.fireAllRules();
+            a1.setAge(10);
+            session1.update(handle1, a1);
+            session1.fireAllRules();   // first justification gone, A2 still justifies the fact
+        }
+
+        try (KieSession session2 = kbase.newKieSession(null, journalEnv(storage))) {
+            assertThat(session2.getObjects(o -> o instanceof String)).singleElement().isEqualTo("adult present");
+            assertThat(session2.fireAllRules()).isZero();
+
+            Person a2 = personNamed(session2, "A2");
+            a2.setAge(10);
+            session2.update(session2.getFactHandle(a2), a2);
+            session2.fireAllRules();
+            // The restored justification is live TMS wiring: losing it retracts the fact.
+            assertThat(session2.getObjects(o -> o instanceof String)).isEmpty();
+        }
+    }
+
+    private static Person personNamed(final KieSession session, final String name) {
+        return (Person) session.getObjects(o -> o instanceof Person p && p.getName().equals(name))
+                .iterator().next();
     }
 }

@@ -38,7 +38,7 @@ JournalRecord (sealed interface)
 ├── InsertRecord            — fact insert (logical or non-logical); payload is EmbeddedPayload | ExternalRef
 ├── RetractRecord           — fact retracted by factHandleId
 ├── ModifyRecord            — targeted property update via lambdaClassRef + params (compiler rewrite)
-├── RuleMatchRecord         — rule activation fired; carries session-scoped auto-incrementing id, packageName + ruleName
+├── RuleMatchRecord         — rule activation fired; carries session-scoped auto-incrementing id, packageName + ruleName, and the logical facts the firing justifies (justifiedFactHandleIds)
 ├── SafepointRecord         — consistent checkpoint; always forces a page roll
 ├── CompactionPrepareRecord — begins four-step compaction protocol
 └── CompactionCommitRecord  — commits merged page; source pages become safe to delete
@@ -64,7 +64,7 @@ interface JournalStorage {
     long insertLogical(long factHandleId, Payload payload, long justifyingRuleMatchId);
     long retract(long factHandleId);
     long modify(long factHandleId, String lambdaClassRef, byte[] params);
-    long ruleMatch(long id, String packageName, String ruleName, long[] factHandleIds);
+    long ruleMatch(long id, String packageName, String ruleName, long[] factHandleIds, long[] justifiedFactHandleIds);
     long compactionPrepare(String preparingPageId, String[] replacedPageIds);
     long compactionCommit(String mergedPageId, String[] replacedPageIds);
     void safepoint();                       // seals a page; sequence number is auto-managed
@@ -143,7 +143,9 @@ re-propagation without journal side-effects. Handles `objectInserted` → `Inser
 An insert is journaled as logical only when its fact handle carries a `JUSTIFIED`
 `EqualityKey` (set by the TMS for `insertLogical`); a plain `insert()` from a consequence
 is a stated fact. `currentActivationId` (set/cleared around each rule firing) names the
-justifying match of a logical insert.
+justifying match of a logical insert. `afterMatchFired` also records, from the match's TMS
+logical dependencies, every logical fact the firing justifies — including a further
+justification of an existing logical fact, which emits no `objectInserted`.
 Serialisation delegated to `JournalPayloadBuilder`, which also provides
 `deserialize(Payload) → Object` for restore.
 
@@ -242,7 +244,7 @@ Sequential single-pass scan — no random access, no separate index file:
 | 0 | Scan for `CompactionPrepareRecord` / `CompactionCommitRecord`; build page-state map: PREPARE-only → use original pages; PREPARE+COMMIT → use merged page |
 | 1 | Sequential scan with safepoint buffering: records accumulated in a pending buffer, flushed only on `SafepointRecord`; trailing records after the last safepoint are discarded. Applies `InsertRecord`, `RetractRecord`, `ModifyRecord` (registry lookup; throws `JournalSchemaEvolutionException` on unresolved `lambdaClassRef`; lambda application deferred to Phase 5), `RuleMatchRecord` (builds `firedMatches` indexed by ID), `SafepointRecord` |
 | 1.5 | Bulk Rete re-propagation of surviving facts; `JournalledSessionFactory` inserts facts, builds `Map<Long, FactHandle> oldToNew`, translates `RuleMatchRecord` handle IDs to new session IDs, constructs `ReplayFilter` |
-| 2 | TMS wiring: logical facts restored via `TruthMaintenanceSystem.insertPositive()` (establishes JUSTIFIED `EqualityKey`); `ReplayFilter.matchCache` captures live `InternalMatch` objects for TMS links |
+| 2 | TMS wiring: every recorded justification (the logical insert's justifier and each match's `justifiedFactHandleIds`) is restored via `TruthMaintenanceSystem.insertPositive()` (establishes JUSTIFIED `EqualityKey`); a justification whose match does not re-form is skipped, and the same live match is wired once per fact. `ReplayFilter.matchCache` captures live `InternalMatch` objects for TMS links |
 | 3 | Install `ReplayFilter` (suppresses already-fired `(packageName, ruleName, long[] factHandleIds)` tuples) on agenda via `JournalledKieSession.fireAllRules()` override |
 
 `RestoreEngine` is a pure data collector: `scan()` returns `ScanResult(survivingFacts, firedMatches)`.
