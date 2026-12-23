@@ -5,6 +5,62 @@ Promote to an ADR when ready to decide; discard when no longer relevant.
 
 ---
 
+## 2026-12-23 — Records that kill something outside a mid-journal compaction run
+
+**Priority:** high
+**Status:** active
+
+In JOURNAL mode compaction merges contiguous runs of sparse pages that need not
+start at the beginning of the journal. A record that "kills" something written in
+an earlier page outside the run must not be dropped, or the killed item comes back
+to life on restore. #65 implements a provisional rule: a `RuleMatchDeleteRecord`
+is carried into the merged page unless its `MATCH` is in the same run.
+**Rediscuss right after #65 is finished.** Suspected pre-existing problem,
+unverified: `RetractRecord`s are never carried, so a fact whose `INSERT` sits in
+an earlier page outside the run could reappear on restore — verify with a test,
+possibly open its own issue.
+
+**Context:** Design discussion for #65 point 3 (journaling `onDeleteMatch`), while
+checking how `CompactionCoordinator.compact` handles the new record.
+
+**Promoted to:**
+
+## 2026-12-23 — Fact handle ids after a restore may not match the journaled ones
+
+**Priority:** high
+**Status:** active
+
+`restore()` re-inserts the surviving facts with fresh handles (hence `oldToNew`),
+and from then on the journal records the *new* ids. When they differ from the old
+ones — e.g. gaps left by retracted facts — records written after the restart could
+name ids that, earlier in the journal, denote a different fact, so a later restore
+would apply them to the wrong fact. Same shape as the match-id collision fixed in
+#65, but for facts. Unverified — write a restart test with a retracted fact before
+a surviving one, then a retract/update after the restart.
+
+**Context:** #65, while seeding the match-id counter from the journal after a
+restore; noticed that the tests only pass because their fact ids happen to coincide.
+
+**Promoted to:**
+
+## 2026-12-23 — Matches accepted during restore regeneration fire unjournaled
+
+**Priority:** medium
+**Status:** active
+
+The restore re-forms matches with `fireAllRules(replayFilter)` before the
+journalling listener is attached. A match the filter *accepts* (not journaled as
+fired) really fires there, and nothing records it. In a sealed state that should
+not happen — every safepoint follows a complete `fireAllRules` — but agenda groups
+without focus, `fireAllRules(max)` or `halt()` could leave unfired matches behind.
+Options: reject every match during regeneration and let the first user
+`fireAllRules` fire the unfired ones (journaled), or attach the listener earlier.
+
+**Context:** #65, the event-matrix spike on restore (filter rejection consumes a
+match; accepted matches fire normally).
+
+**Promoted to:**
+
 ## 2026-11-06 — Reorder events to compact non-contiguous pages
 
 **Priority:** low
