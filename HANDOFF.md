@@ -1,40 +1,40 @@
 # Session Handover — drools-journal
 
-**Date:** 2026-12-22
-**Branch:** `fix/65-tms-journal-consistency` — pushed; PR not opened yet (more #65 work to come).
+**Date:** 2026-12-23
+**Branch:** `fix/65-tms-journal-consistency` — pushed; all #65 work done, **PR not opened yet**.
 
 ---
 
 ## What Changed This Session
 
-- **#65 re-scoped** (issue body rewritten): its premise is obsolete since #72; it now
-  tracks four problems in how TMS activity reaches the journal.
-- **(1) done — 691d88b:** a plain `insert()` from a consequence is no longer journaled
-  as logical (decided from the handle's `JUSTIFIED` `EqualityKey`).
-- **(2) done — 457b60d:** `RuleMatchRecord.justifiedFactHandleIds`, filled in
-  `afterMatchFired` from the match's TMS logical dependencies; restore wires every
-  justification and skips those whose match doesn't re-form (fixes the restore NPE).
-  `drools-journal-core` now depends on `drools-tms`.
-- **Rejected:** a global `KnowledgeHelperFactory` hook — use per-session events.
+- **#65 points 3–4 done — 8ea33fe.** `RuleMatchDeleteRecord`, written from
+  `RuleEventListener.onDeleteMatch` (the only signal a fired match died; the journal
+  can't infer it — property reactivity, `not`/`exists`). A re-fire deletes the previous
+  id. Restore and compaction drop deleted matches.
+- **Restore bugs fixed along the way:** replay filter no longer stays installed (it
+  blocked every re-fire after a restart); match ids continue from the journal's max;
+  matches on logical facts re-formed in rounds (`wireTms` fixpoint).
+- **Docs — 9bc98d9:** SNAPSHOT spec A.3/B.1/B.4 rewritten (TMS + exact suppression now
+  provided). DESIGN.md synced in 8ea33fe. Issue #65 body updated, all criteria ticked.
+- Spike files deleted; findings in the blog entry.
 
 ---
 
 ## Where to Start Next
 
-#65 point 3, dead matches in compaction. Source: `RuleEventListener.onDeleteMatch`
-(`kie-internal`): fires for fired matches, not for an explicit delete of a logical
-fact. Ignore never-fired matches; a re-fired match has several journal ids for one
-tuple. Needs a new journal fact "match M dead" → `CompactionCoordinator.isDead`.
-Then point 4 (verify with a test), SNAPSHOT spec update (B.1/B.4/A.3), PR.
+1. Open the PR for #65 (`Closes #65`) and merge.
+2. **Rediscuss right away** the three `IDEAS.md` entries of 2026-12-23 — first the
+   compaction one: the "carry the delete if its match is outside the run" rule is
+   provisional, and `RetractRecord`s may resurrect facts the same way (verify with a test).
+   Then fact handle ids after restore, and unjournaled fires during regeneration.
 
 ---
 
 ## Open Items
 
-- Untracked spike files in `drools-journal-tests`: `SpikePerson`, `TmsJournalSpikeTest`,
-  `TmsEventsSpikeTest` — experiment reference; delete before the PR.
-- Optional cleanup: `InsertRecord.justifyingRuleMatchId` is now redundant.
-- Everything else unchanged — `git show a49e2ec:HANDOFF.md`.
+- Optional cleanup: `InsertRecord.justifyingRuleMatchId` redundant (unchanged).
+- `drools.update(FactHandle, Object)` in a consequence didn't propagate in a spike — cause unknown.
+- Everything else unchanged — `git show HEAD~1:HANDOFF.md`.
 
 ---
 
@@ -42,9 +42,7 @@ Then point 4 (verify with a test), SNAPSHOT spec update (B.1/B.4/A.3), PR.
 
 | What | Path |
 |------|------|
-| #65 scope | `gh issue view 65` |
-| Experiments and findings | `blog/2026-12-22-PaoloB01-justification-nobody-wrote.md` |
-| Journal write side | `drools-journal-core/.../JournallingRuntimeEventListener.java` |
-| Restore wiring | `JournalledRuntimeComponentFactory.wireTms` |
-| Compaction liveness | `CompactionCoordinator.isDead` |
-| SNAPSHOT spec | `specs/2026-10-05-snapshot-mode-design.md` |
+| Session narrative, spike results | `blog/2026-12-23-PaoloB01-match-death-on-record.md` |
+| Follow-ups | `IDEAS.md` (three 2026-12-23 entries) |
+| Restore orchestration | `JournalledRuntimeComponentFactory.restore` |
+| Match lifecycle | `JournallingRuntimeEventListener` |
