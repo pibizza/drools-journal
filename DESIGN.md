@@ -38,7 +38,8 @@ JournalRecord (sealed interface)
 ├── InsertRecord            — fact insert (logical or non-logical); payload is EmbeddedPayload | ExternalRef
 ├── RetractRecord           — fact retracted by factHandleId
 ├── ModifyRecord            — targeted property update via lambdaClassRef + params (compiler rewrite)
-├── RuleMatchRecord         — rule activation fired; carries session-scoped auto-incrementing id, packageName + ruleName, and the logical facts the firing justifies (justifiedFactHandleIds)
+├── RuleMatchRecord         — rule activation fired; carries a journal-wide auto-incrementing id, packageName + ruleName, and the logical facts the firing justifies (justifiedFactHandleIds)
+├── RuleMatchDeleteRecord   — a journaled fired match is no longer live: the engine deleted it, or it fired again (superseded)
 ├── SafepointRecord         — consistent checkpoint; always forces a page roll
 ├── CompactionPrepareRecord — begins four-step compaction protocol
 └── CompactionCommitRecord  — commits merged page; source pages become safe to delete
@@ -65,6 +66,7 @@ interface JournalStorage {
     long retract(long factHandleId);
     long modify(long factHandleId, String lambdaClassRef, byte[] params);
     long ruleMatch(long id, String packageName, String ruleName, long[] factHandleIds, long[] justifiedFactHandleIds);
+    long ruleMatchDelete(long ruleMatchId);
     long compactionPrepare(String preparingPageId, String[] replacedPageIds);
     long compactionCommit(String mergedPageId, String[] replacedPageIds);
     void safepoint();                       // seals a page; sequence number is auto-managed
@@ -136,9 +138,12 @@ events feed `JournallingRuntimeEventListener` via the `RuleRuntimeEventListener`
 
 ### JournallingRuntimeEventListener
 
-Implements `RuleRuntimeEventListener`. Installed on the session after construction by
-`JournalledSessionFactory`; during restore it is simply not installed, allowing Rete
-re-propagation without journal side-effects. Handles `objectInserted` → `InsertRecord`,
+Implements `RuleRuntimeEventListener`, `AgendaEventListener` and (kie-internal)
+`RuleEventListener`. Created before a restore but attached to the session only after it,
+so Rete re-propagation has no journal side-effects; the restore hands it, via
+`resumeAfterRestore(restoredMatchIds, lastRuleMatchId)`, the re-formed already-fired
+matches with their journal ids, and the highest journaled match id so new ids never collide
+with restored ones. Handles `objectInserted` → `InsertRecord`,
 `objectDeleted` → `RetractRecord`, `objectUpdated` → full `InsertRecord` snapshot.
 An insert is journaled as logical only when its fact handle carries a `JUSTIFIED`
 `EqualityKey` (set by the TMS for `insertLogical`); a plain `insert()` from a consequence
@@ -146,6 +151,15 @@ is a stated fact. `currentActivationId` (set/cleared around each rule firing) na
 justifying match of a logical insert. `afterMatchFired` also records, from the match's TMS
 logical dependencies, every logical fact the firing justifies — including a further
 justification of an existing logical fact, which emits no `objectInserted`.
+
+Match lifecycle: the listener maps each live fired `Match` (by identity) to the journal id
+of its latest firing. Drools keeps the same `Match` object when a tuple fires again (a
+modify that leaves it true) and creates a new one once the match is deleted. A re-firing
+first writes a `RuleMatchDeleteRecord` for the previous id; `onDeleteMatch` — raised when
+the tuple stops holding (modify, retract, a negated fact arriving), but not for an explicit
+delete of a logical fact the match justified, nor for a modify of unwatched properties —
+writes one for the current id. A match that never fired has no id and is ignored. Deaths
+are reported during `fireAllRules`, so they fall in the same safepoint window as their cause.
 Serialisation delegated to `JournalPayloadBuilder`, which also provides
 `deserialize(Payload) → Object` for restore.
 
@@ -242,17 +256,20 @@ Sequential single-pass scan — no random access, no separate index file:
 | Phase | Action |
 |-------|--------|
 | 0 | Scan for `CompactionPrepareRecord` / `CompactionCommitRecord`; build page-state map: PREPARE-only → use original pages; PREPARE+COMMIT → use merged page |
-| 1 | Sequential scan with safepoint buffering: records accumulated in a pending buffer, flushed only on `SafepointRecord`; trailing records after the last safepoint are discarded. Applies `InsertRecord`, `RetractRecord`, `ModifyRecord` (registry lookup; throws `JournalSchemaEvolutionException` on unresolved `lambdaClassRef`; lambda application deferred to Phase 5), `RuleMatchRecord` (builds `firedMatches` indexed by ID), `SafepointRecord` |
-| 1.5 | Bulk Rete re-propagation of surviving facts; `JournalledSessionFactory` inserts facts, builds `Map<Long, FactHandle> oldToNew`, translates `RuleMatchRecord` handle IDs to new session IDs, constructs `ReplayFilter` |
-| 2 | TMS wiring: every recorded justification (the logical insert's justifier and each match's `justifiedFactHandleIds`) is restored via `TruthMaintenanceSystem.insertPositive()` (establishes JUSTIFIED `EqualityKey`); a justification whose match does not re-form is skipped, and the same live match is wired once per fact. `ReplayFilter.matchCache` captures live `InternalMatch` objects for TMS links |
-| 3 | Install `ReplayFilter` (suppresses already-fired `(packageName, ruleName, long[] factHandleIds)` tuples) on agenda via `JournalledKieSession.fireAllRules()` override |
+| 1 | Sequential scan with safepoint buffering: records accumulated in a pending buffer, flushed only on `SafepointRecord`; trailing records after the last safepoint are discarded. Applies `InsertRecord`, `RetractRecord`, `ModifyRecord` (registry lookup; throws `JournalSchemaEvolutionException` on unresolved `lambdaClassRef`; lambda application deferred to Phase 5), `RuleMatchRecord` (builds `firedMatches` indexed by ID), `RuleMatchDeleteRecord` (drops the match from `firedMatches` and the TMS links it justified), `SafepointRecord`; tracks the highest match id seen |
+| 1.5 | Bulk Rete re-propagation of the surviving non-logical facts; builds `Map<Long, FactHandle> oldToNew` and a `ReplayFilter` from the fired matches translated to the new handle IDs (a match naming a fact not yet restored is left out) |
+| 2 | Regeneration rounds: `fireAllRules(replayFilter)` re-forms the matches and rejects the already-fired ones — a rejected match is consumed like a fired one — caching their `Match` objects; then TMS wiring restores every recorded justification (the logical insert's justifier and each match's `justifiedFactHandleIds`) whose match has re-formed, via `TruthMaintenanceSystem.insertPositive()` (establishes JUSTIFIED `EqualityKey`; the same live match is wired once per fact). A logical fact wired for the first time enters `oldToNew`; if any did, the filter is retargeted and another round runs, so matches standing on logical facts (rule chaining) are rejected too |
+| 3 | The rejected matches and their journal ids, and the highest journaled match id, are handed to `JournallingRuntimeEventListener.resumeAfterRestore`. The `ReplayFilter` is **not** kept installed: it would suppress legitimate re-fires of the same tuple |
 
-`RestoreEngine` is a pure data collector: `scan()` returns `ScanResult(survivingFacts, firedMatches)`.
-All orchestration lives in `JournalledSessionFactory.open()`, decomposed into
-`restore()`, `insertNonLogicalFacts()`, `buildReplayFilter()`, `wireTms()`.
+`RestoreEngine` is a pure data collector: `scan()` returns `ScanResult(survivingFacts,
+firedMatches, pendingTmsLinks, firedMatchesById, lastRuleMatchId)`. All orchestration lives
+in `JournalledRuntimeComponentFactory.restore()`, decomposed into
+`insertNonLogicalFacts()`, `translate()`, `regenerateMatchObjects()`, `wireTms()`.
 
 `ReplayFilter` is keyed on `(packageName, ruleName, long[] factHandleIds)` via a private
 `MatchKey` record using `Arrays.equals` / `Arrays.hashCode` for correct array equality.
+It maps each key to the journal id of the fired match and records every rejected `Match`
+with that id.
 
 **Rollback:** an unsealed page is never restored (ADR-0006). The storage never lists it:
 the catalog holds only sealed pages, and every session starts on a fresh page
@@ -293,13 +310,16 @@ single slot in the journal, so collapsing records across a live gap would
 reorder a fact's modify-delta chain on restore. A lone candidate with no
 sparse neighbour is left until an adjacent page also goes sparse.
 
-**Rule-match liveness:** a merged page preserves every `RuleMatchRecord`
-whose referenced facts are all still live, and drops a match only once any
+**Rule-match liveness:** a merged page preserves every live `RuleMatchRecord`
+and drops a match once the engine deleted it (`RuleMatchDeleteRecord`) or any
 referenced fact is retracted (the match tuple can then never re-form). This
 keeps the restore "already-fired" set intact — so a surviving fact's rule does
 not re-fire on restore — and preserves the justifying match for any live
 logical fact so its TMS dependency can be rewired. Matches are carried in
-original journal order alongside the facts' insert/modify records.
+original journal order alongside the facts' insert/modify records. A
+`RuleMatchDeleteRecord` is carried only when its match lies in a page outside
+the merged run (dropping it would revive that match on restore); otherwise both
+go. Match and match-delete records count as overhead (`totalCount` only).
 
 **Session lifecycle:** `JournalledSessionFactory.open(kbase, storage, Duration)`
 creates and starts the coordinator; the one-arg overload delegates with
@@ -312,7 +332,7 @@ Four-step atomic protocol — writer never pauses:
 
 ```
 Step 1 — PREPARE:  append CompactionPrepareRecord { Pm_id, replacedPageIds: [P1, P2] }
-Step 2 — WRITE:    read P1 + P2 → write merged page Pm (live facts' records — inserts + modify deltas — plus every still-live RuleMatchRecord, in order, + trailing SafepointRecord)
+Step 2 — WRITE:    read P1 + P2 → write merged page Pm (live facts' records — inserts + modify deltas — plus every still-live RuleMatchRecord and each RuleMatchDeleteRecord whose match lies outside the run, in order, + trailing SafepointRecord)
 Step 3 — COMMIT:   append CompactionCommitRecord { Pm_id, replacedPageIds: [P1, P2] }
 Step 4 — RETIRE:   lazily delete P1, P2 (correctness does not depend on this completing)
 ```

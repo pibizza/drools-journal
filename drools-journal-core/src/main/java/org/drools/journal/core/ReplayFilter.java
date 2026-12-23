@@ -23,21 +23,33 @@ import org.kie.api.runtime.rule.Match;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
-// NOT thread-safe — installed on a single-threaded session
+// Used only by the restore, for the fireAllRules rounds that re-form the matches: a rejected
+// match is consumed like a fired one (it does not come back on a later fireAllRules), so the
+// filter must not stay installed — it would also suppress legitimate re-fires of the same tuple.
+// NOT thread-safe — used on a single-threaded session
 public class ReplayFilter implements AgendaFilter {
 
-    private final Set<MatchKey> firedMatches;
+    // Journal id of the live fired match for each key; the highest id wins if a journal written
+    // before matches were deleted holds several firings of the same tuple.
+    private final Map<MatchKey, Long> firedMatchIds = new HashMap<>();
     private final Map<MatchKey, Match> matchCache = new HashMap<>();
+    private final Map<Match, Long> rejectedMatchIds = new IdentityHashMap<>();
 
     public ReplayFilter(final Collection<RuleMatchRecord> records) {
-        this.firedMatches = new HashSet<>(records.size() * 2);
+        retarget(records);
+    }
+
+    // Replaces the fired matches to reject (records already translated to the session's fact
+    // handle ids), keeping the matches rejected so far — used between regeneration rounds, as
+    // restored logical facts make more fired matches translatable.
+    void retarget(final Collection<RuleMatchRecord> records) {
+        firedMatchIds.clear();
         for (RuleMatchRecord r : records) {
-            firedMatches.add(new MatchKey(r.packageName(), r.ruleName(), r.factHandleIds()));
+            firedMatchIds.merge(new MatchKey(r.packageName(), r.ruleName(), r.factHandleIds()), r.id(), Math::max);
         }
     }
 
@@ -49,11 +61,19 @@ public class ReplayFilter implements AgendaFilter {
             ids[i] = handles.get(i).getId();
         }
         MatchKey key = new MatchKey(match.getRule().getPackageName(), match.getRule().getName(), ids);
-        if (firedMatches.contains(key)) {
+        Long journalId = firedMatchIds.get(key);
+        if (journalId != null) {
             matchCache.put(key, match);
+            rejectedMatchIds.put(match, journalId);
             return false;
         }
         return true;
+    }
+
+    // The re-formed matches that were already fired before the restart, with their journal id:
+    // the engine reports their later deletion or re-firing on these very objects.
+    Map<Match, Long> rejectedMatchIds() {
+        return rejectedMatchIds;
     }
 
     Match getCachedMatch(final String packageName, final String ruleName, final long[] newIds) {

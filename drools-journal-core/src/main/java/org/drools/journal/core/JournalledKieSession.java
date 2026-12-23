@@ -25,7 +25,6 @@ import org.kie.api.runtime.Environment;
 public class JournalledKieSession extends StatefulKnowledgeSessionImpl {
 
     private final JournalStorage journal;
-    private ReplayFilter replayFilter;
     private CompactionCoordinator compactionCoordinator;
 
     public JournalledKieSession(final long id,
@@ -42,10 +41,6 @@ public class JournalledKieSession extends StatefulKnowledgeSessionImpl {
         return journal;
     }
 
-    void setReplayFilter(final ReplayFilter filter) {
-        this.replayFilter = filter;
-    }
-
     void setCompactionCoordinator(final CompactionCoordinator coordinator) {
         this.compactionCoordinator = coordinator;
     }
@@ -58,9 +53,7 @@ public class JournalledKieSession extends StatefulKnowledgeSessionImpl {
 
     @Override
     public int fireAllRules() {
-        int fired = (replayFilter != null)
-                ? super.fireAllRules(replayFilter)
-                : super.fireAllRules();
+        int fired = super.fireAllRules();
         journal.safepoint();
         return fired;
     }

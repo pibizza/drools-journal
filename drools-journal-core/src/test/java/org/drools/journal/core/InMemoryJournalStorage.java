@@ -31,6 +31,7 @@ import org.drools.journal.api.JournalStorage;
 import org.drools.journal.api.ModifyRecord;
 import org.drools.journal.api.Payload;
 import org.drools.journal.api.RetractRecord;
+import org.drools.journal.api.RuleMatchDeleteRecord;
 import org.drools.journal.api.RuleMatchRecord;
 import org.drools.journal.api.SafepointRecord;
 
@@ -99,6 +100,12 @@ public class InMemoryJournalStorage implements JournalStorage {
                                        final long[] justifiedFactHandleIds) {
         checkOpen();
         return append(new RuleMatchRecord(id, packageName, ruleName, factHandleIds, justifiedFactHandleIds));
+    }
+
+    @Override
+    public synchronized long ruleMatchDelete(final long ruleMatchId) {
+        checkOpen();
+        return append(new RuleMatchDeleteRecord(ruleMatchId));
     }
 
     @Override

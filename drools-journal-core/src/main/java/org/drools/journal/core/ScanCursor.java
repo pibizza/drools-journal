@@ -14,6 +14,7 @@ import org.drools.journal.api.ModifyLambdaRegistry;
 import org.drools.journal.api.ModifyRecord;
 import org.drools.journal.api.ObjectStorageStrategy;
 import org.drools.journal.api.RetractRecord;
+import org.drools.journal.api.RuleMatchDeleteRecord;
 import org.drools.journal.api.RuleMatchRecord;
 import org.drools.journal.api.SafepointRecord;
 import org.drools.journal.core.RestoreEngine.PendingTmsLink;
@@ -26,6 +27,7 @@ public class ScanCursor {
 	private final Set<PendingTmsLink> pendingTmsLinks;
 	private final List<RuleMatchRecord> firedMatches;
 	private final Map<Long, RuleMatchRecord> firedMatchesById;
+	private long lastRuleMatchId;
 
 	ScanCursor(final ModifyLambdaRegistry lambdaRegistry,
             final ObjectStorageStrategy strategy) {
@@ -51,11 +53,19 @@ public class ScanCursor {
         } else if (record instanceof RuleMatchRecord match) {
             firedMatches.add(match);
             firedMatchesById.put(match.id(), match);
+            lastRuleMatchId = Math.max(lastRuleMatchId, match.id());
             // Every logical fact this firing justified — the only record of a justification
             // added to an already-existing logical fact.
             for (long justified : match.justifiedFactHandleIds()) {
                 addTmsLink(new PendingTmsLink(justified, match.id()));
             }
+        } else if (record instanceof RuleMatchDeleteRecord delete) {
+            // The match is no longer live: it neither suppresses a re-fire nor justifies anything.
+            long id = delete.ruleMatchId();
+            firedMatches.removeIf(m -> m.id() == id);
+            firedMatchesById.remove(id);
+            pendingTmsLinks.removeIf(link -> link.justifyingRuleMatchId() == id);
+            lastRuleMatchId = Math.max(lastRuleMatchId, id);
         } else if (record instanceof ModifyRecord modify) {
             ModifyLambda lambda = lambdaRegistry.lookup(modify.lambdaClassRef());
             Object fact = survivingFacts.get(modify.factHandleId());
@@ -74,6 +84,7 @@ public class ScanCursor {
 	}
 
 	public ScanResult getScanResult() {
-		return new ScanResult(survivingFacts, firedMatches, new ArrayList<>(pendingTmsLinks), firedMatchesById);
+		return new ScanResult(survivingFacts, firedMatches, new ArrayList<>(pendingTmsLinks), firedMatchesById,
+				lastRuleMatchId);
 	}
 }

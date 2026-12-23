@@ -32,10 +32,13 @@ public class RestoreEngine {
 
     public record PendingTmsLink(long factHandleId, long justifyingRuleMatchId) {}
 
+    // lastRuleMatchId is the highest match id the journal holds (fired or deleted): match ids
+    // journaled after the restart continue from it, so they never collide with restored ones.
     public record ScanResult(Map<Long, Object> survivingFacts,
                       List<RuleMatchRecord> firedMatches,
                       List<PendingTmsLink> pendingTmsLinks,
-                      Map<Long, RuleMatchRecord> firedMatchesById) {}
+                      Map<Long, RuleMatchRecord> firedMatchesById,
+                      long lastRuleMatchId) {}
     
     private final JournalStorage journal;
     private final ModifyLambdaRegistry lambdaRegistry;

@@ -35,6 +35,8 @@ import org.kie.api.KieBase;
 import org.kie.api.runtime.Environment;
 import org.kie.api.runtime.rule.FactHandle;
 import org.kie.api.runtime.rule.Match;
+import org.kie.internal.event.rule.RuleEventListener;
+import org.kie.internal.event.rule.RuleEventManager;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -85,17 +87,20 @@ public class JournalledRuntimeComponentFactory extends RuntimeComponentFactoryIm
         // (crash or close without fireAllRules) is never restored nor resumed (ADR-0006).
         storage.discardUnsealed();
 
-        // the session is restored at startup
+        JournallingRuntimeEventListener listener =
+                new JournallingRuntimeEventListener(storage, strategy);
+
+        // the session is restored at startup; the restore tells the listener which journal
+        // ids the re-formed matches carry
         if (!storage.isEmpty()) {
-            restore(session, storage, opt.getModifyLambdaRegistry(), strategy);
+            restore(session, storage, opt.getModifyLambdaRegistry(), strategy, listener);
         }
 
         // the listener generates the events that are stored in the journal
-        // so it has to be added AFTER the session is restored
-        JournallingRuntimeEventListener listener =
-                new JournallingRuntimeEventListener(storage, strategy);
+        // so it has to be attached AFTER the session is restored
         session.addEventListener((org.kie.api.event.rule.RuleRuntimeEventListener) listener);
         session.addEventListener((org.kie.api.event.rule.AgendaEventListener) listener);
+        ((RuleEventManager) session).addEventListener((RuleEventListener) listener);
         
         // Hook for DRL precompiler: enables delta-based modify capture via journal.stageModify()
         if (hasJournalGlobal(kbase)) {
@@ -137,16 +142,26 @@ public class JournalledRuntimeComponentFactory extends RuntimeComponentFactoryIm
     private static void restore(final JournalledKieSession session,
                                 final JournalStorage storage,
                                 final ModifyLambdaRegistry registry,
-                                final ObjectStorageStrategy strategy) {
+                                final ObjectStorageStrategy strategy,
+                                final JournallingRuntimeEventListener listener) {
         RestoreEngine.ScanResult scanResult = extractRecordsFromJournal(storage, registry, strategy);
         Map<Long, FactHandle> oldToNew = insertNonLogicalFacts(session, scanResult);
-        ReplayFilter replayFilter = buildReplayFilter(scanResult, oldToNew);
-        regenerateMatchObjects(session, replayFilter);
-        if (!scanResult.pendingTmsLinks().isEmpty()) {
-            TruthMaintenanceSystem tms = getTms(session);
-            wireTms(tms, scanResult, oldToNew, replayFilter);
+        ReplayFilter replayFilter = new ReplayFilter(translate(scanResult.firedMatches(), oldToNew));
+        TruthMaintenanceSystem tms = scanResult.pendingTmsLinks().isEmpty() ? null : getTms(session);
+        Map<Long, Set<Match>> wired = new HashMap<>();
+        // Logical facts come back only through their justifying matches, and a fired match may
+        // itself stand on a logical fact (rule chaining). So: re-form the matches, wire the
+        // justifications whose match now exists, and repeat while that brings new logical facts
+        // in — each round's filter knows the handles of the logical facts wired so far, so the
+        // matches standing on them are rejected too, not fired again.
+        while (true) {
+            regenerateMatchObjects(session, replayFilter);
+            if (tms == null || !wireTms(tms, scanResult, oldToNew, replayFilter, wired)) {
+                break;
+            }
+            replayFilter.retarget(translate(scanResult.firedMatches(), oldToNew));
         }
-        session.setReplayFilter(replayFilter);
+        listener.resumeAfterRestore(replayFilter.rejectedMatchIds(), scanResult.lastRuleMatchId());
     }
 
     // we extract the existing records from the journal
@@ -172,47 +187,62 @@ public class JournalledRuntimeComponentFactory extends RuntimeComponentFactoryIm
         return oldToNew;
     }
 
-    // the replay filter is required to prevent refiring of existing rules
-    // the filter contains the rules to be ignored
-    private static ReplayFilter buildReplayFilter(final RestoreEngine.ScanResult scanResult,
-                                                  final Map<Long, FactHandle> oldToNew) {
-        List<RuleMatchRecord> translatedMatches = new ArrayList<>(scanResult.firedMatches().size());
-        for (RuleMatchRecord record : scanResult.firedMatches()) {
-            long[] newIds = new long[record.factHandleIds().length];
-            for (int i = 0; i < record.factHandleIds().length; i++) {
-                FactHandle handle = oldToNew.get(record.factHandleIds()[i]);
-                newIds[i] = handle != null ? handle.getId() : record.factHandleIds()[i];
+    // The fired matches expressed in the restored session's fact handle ids. A match referencing
+    // a fact not (yet) restored is left out: its tuple cannot form, and once the fact is wired the
+    // next translation includes it.
+    private static List<RuleMatchRecord> translate(final List<RuleMatchRecord> firedMatches,
+                                                   final Map<Long, FactHandle> oldToNew) {
+        List<RuleMatchRecord> translatedMatches = new ArrayList<>(firedMatches.size());
+        for (RuleMatchRecord record : firedMatches) {
+            long[] newIds = translateIds(record.factHandleIds(), oldToNew);
+            if (newIds != null) {
+                translatedMatches.add(new RuleMatchRecord(record.id(), record.packageName(), record.ruleName(), newIds));
             }
-            translatedMatches.add(new RuleMatchRecord(record.id(), record.packageName(), record.ruleName(), newIds));
         }
-        return new ReplayFilter(translatedMatches);
+        return translatedMatches;
     }
 
-    // this is required to regenerate the match objects for tms 
+    // null when some fact is not restored (yet)
+    private static long[] translateIds(final long[] oldIds, final Map<Long, FactHandle> oldToNew) {
+        long[] newIds = new long[oldIds.length];
+        for (int i = 0; i < oldIds.length; i++) {
+            FactHandle handle = oldToNew.get(oldIds[i]);
+            if (handle == null) {
+                return null;
+            }
+            newIds[i] = handle.getId();
+        }
+        return newIds;
+    }
+
+    // Re-forms the matches: those already fired before the restart are rejected (and thereby
+    // consumed — they do not come back on later fireAllRules calls); the rejected Match objects
+    // are what the TMS wiring and the journalling listener need.
 	private static void regenerateMatchObjects(final JournalledKieSession session, ReplayFilter replayFilter) {
 		session.fireAllRules(replayFilter);
 	}
 
-	// Last step: restore every recorded justification of the surviving logical facts.
-	// A justification is wired only if its match re-formed during re-propagation: a recorded
-	// justifier that died before the restart (its tuple no longer matches) is skipped, and the
-	// fact stands on its other justifications. The same live match is wired once per fact — a
-	// match that re-fired is recorded under several ids for the same rule and tuple.
-    private static void wireTms(final TruthMaintenanceSystem tms,
-                                final RestoreEngine.ScanResult scanResult,
-                                final Map<Long, FactHandle> oldToNew,
-                                final ReplayFilter replayFilter) {
-
-        Map<Long, Set<Match>> wired = new HashMap<>();
+	// Restores every recorded justification of the surviving logical facts whose match has
+	// re-formed so far; called once per regeneration round, with the justifications already
+	// wired. A recorded justifier that died before the restart (its tuple no longer matches) is
+	// never wired, and the fact stands on its other justifications. The same live match is wired
+	// once per fact — a match that re-fired may be recorded under several ids for the same rule
+	// and tuple. Returns whether a logical fact was inserted for the first time (its handle now
+	// in oldToNew), i.e. whether another round may re-form further matches.
+    private static boolean wireTms(final TruthMaintenanceSystem tms,
+                                   final RestoreEngine.ScanResult scanResult,
+                                   final Map<Long, FactHandle> oldToNew,
+                                   final ReplayFilter replayFilter,
+                                   final Map<Long, Set<Match>> wired) {
+        boolean newLogicalFact = false;
         for (RestoreEngine.PendingTmsLink link : scanResult.pendingTmsLinks()) {
             RuleMatchRecord justifier = scanResult.firedMatchesById().get(link.justifyingRuleMatchId());
             if (justifier == null) {
                 continue;
             }
-            long[] newIds = new long[justifier.factHandleIds().length];
-            for (int i = 0; i < justifier.factHandleIds().length; i++) {
-                FactHandle h = oldToNew.get(justifier.factHandleIds()[i]);
-                newIds[i] = h != null ? h.getId() : justifier.factHandleIds()[i];
+            long[] newIds = translateIds(justifier.factHandleIds(), oldToNew);
+            if (newIds == null) {
+                continue;
             }
             Match cachedMatch = replayFilter.getCachedMatch(
                     justifier.packageName(), justifier.ruleName(), newIds);
@@ -223,9 +253,13 @@ public class JournalledRuntimeComponentFactory extends RuntimeComponentFactoryIm
                     k -> Collections.newSetFromMap(new IdentityHashMap<>()));
             if (factJustifiers.add(cachedMatch)) {
                 Object logicalObject = scanResult.survivingFacts().get(link.factHandleId());
-                tms.insertPositive(logicalObject, (InternalMatch) cachedMatch);
+                FactHandle handle = tms.insertPositive(logicalObject, (InternalMatch) cachedMatch);
+                if (oldToNew.putIfAbsent(link.factHandleId(), handle) == null) {
+                    newLogicalFact = true;
+                }
             }
         }
+        return newLogicalFact;
     }
 
 	private static TruthMaintenanceSystem getTms(final JournalledKieSession session) {

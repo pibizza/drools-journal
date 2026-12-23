@@ -83,6 +83,21 @@ class CompactionCoordinatorTest {
     }
 
     @Test
+    void page_withOnlyMatchDelete_isSparse() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        storage.insert(1L, "a");
+        storage.ruleMatch(1L, "org.example", "MyRule", new long[]{1L});
+        storage.safepoint(0);
+        storage.ruleMatchDelete(1L);
+        storage.safepoint(1);       // page "1": [ruleMatchDelete(1)] — pure overhead
+
+        Map<String, long[]> liveness = CompactionCoordinator.onDemand(storage).scanLiveness();
+
+        assertThat(liveness.get("1")).containsExactly(0L, 1L);
+        assertThat(CompactionCoordinator.isSparse(liveness.get("1"))).isTrue();
+    }
+
+    @Test
     void insertAndRetract_inSamePage_liveCountIsZero() {
         InMemoryJournalStorage storage = new InMemoryJournalStorage();
         storage.insert(1L, "a");

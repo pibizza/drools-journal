@@ -80,6 +80,16 @@ class JournalledKieSessionRestoreTest {
             end
             """;
 
+    private static final String PLAIN_ADULT_RULE = """
+            package org.drools.journal.test
+            import org.drools.journal.test.Person
+            rule "Adult"
+            when
+                $p: Person(age >= 18)
+            then
+            end
+            """;
+
     private static Environment journalEnv(final JournalStorage storage) {
         Environment env = KieServices.get().newEnvironment();
         env.set(DurableSessionOption.PROPERTY_NAME, DurableSessionOption.newSession()
@@ -393,5 +403,174 @@ class JournalledKieSessionRestoreTest {
     private static Person personNamed(final KieSession session, final String name) {
         return (Person) session.getObjects(o -> o instanceof Person p && p.getName().equals(name))
                 .iterator().next();
+    }
+
+    // -------------------------------------------------------------------------
+    // Restored matches keep their lifecycle after the restart
+    // -------------------------------------------------------------------------
+
+    private static Person onlyPerson(final KieSession session) {
+        return (Person) session.getObjects(o -> o instanceof Person).iterator().next();
+    }
+
+    private static void firedAdultBeforeRestart(final KieBase kbase, final InMemoryJournalStorage storage) {
+        try (KieSession session1 = kbase.newKieSession(null, journalEnv(storage))) {
+            session1.insert(new Person("A", 20));
+            session1.fireAllRules();
+        }
+    }
+
+    @Test
+    void endToEnd_restoreThenModifyKeepingMatch_ruleFiresAgainAndSupersedesRestoredMatch() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        KieBase kbase = new KieHelper().addContent(PLAIN_ADULT_RULE, ResourceType.DRL).build();
+        firedAdultBeforeRestart(kbase, storage);
+
+        try (KieSession session2 = kbase.newKieSession(null, journalEnv(storage))) {
+            Person a = onlyPerson(session2);
+            a.setAge(25);
+            session2.update(session2.getFactHandle(a), a);
+            assertThat(session2.fireAllRules()).isEqualTo(1);
+        }
+
+        assertThat(storage).hasToString("""
+                INSERT  id=1  Person(A:20)
+                MATCH  id=1  pkg=org.drools.journal.test  rule=Adult  facts=[1]
+                SAFEPOINT  seq=0
+                INSERT  id=1  Person(A:25)
+                MATCH-DELETE  id=1
+                MATCH  id=2  pkg=org.drools.journal.test  rule=Adult  facts=[1]
+                SAFEPOINT  seq=1
+                """);
+    }
+
+    @Test
+    void endToEnd_restoreThenMatchDiesAndReforms_journalsDeleteAndRuleFiresAgain() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        KieBase kbase = new KieHelper().addContent(PLAIN_ADULT_RULE, ResourceType.DRL).build();
+        firedAdultBeforeRestart(kbase, storage);
+
+        try (KieSession session2 = kbase.newKieSession(null, journalEnv(storage))) {
+            Person a = onlyPerson(session2);
+            FactHandle handle = session2.getFactHandle(a);
+            a.setAge(15);
+            session2.update(handle, a);
+            assertThat(session2.fireAllRules()).isZero();
+            a.setAge(25);
+            session2.update(handle, a);
+            assertThat(session2.fireAllRules()).isEqualTo(1);
+        }
+
+        assertThat(storage).hasToString("""
+                INSERT  id=1  Person(A:20)
+                MATCH  id=1  pkg=org.drools.journal.test  rule=Adult  facts=[1]
+                SAFEPOINT  seq=0
+                INSERT  id=1  Person(A:15)
+                MATCH-DELETE  id=1
+                SAFEPOINT  seq=1
+                INSERT  id=1  Person(A:25)
+                MATCH  id=2  pkg=org.drools.journal.test  rule=Adult  facts=[1]
+                SAFEPOINT  seq=2
+                """);
+    }
+
+    @Test
+    void endToEnd_restartThenNewFiring_matchIdContinuesAfterJournaledOnes() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        KieBase kbase = new KieHelper().addContent(PLAIN_ADULT_RULE, ResourceType.DRL).build();
+        firedAdultBeforeRestart(kbase, storage);
+
+        try (KieSession session2 = kbase.newKieSession(null, journalEnv(storage))) {
+            session2.insert(new Person("B", 30));
+            session2.fireAllRules();
+        }
+
+        assertThat(storage).hasToString("""
+                INSERT  id=1  Person(A:20)
+                MATCH  id=1  pkg=org.drools.journal.test  rule=Adult  facts=[1]
+                SAFEPOINT  seq=0
+                INSERT  id=2  Person(B:30)
+                MATCH  id=2  pkg=org.drools.journal.test  rule=Adult  facts=[2]
+                SAFEPOINT  seq=1
+                """);
+    }
+
+    private static final String CHAINED_ON_LOGICAL_RULES = """
+            package org.drools.journal.test
+            import org.drools.journal.test.Person
+            rule "Adult"
+            when
+                $p: Person(age >= 18)
+            then
+                drools.insertLogical("adult present");
+            end
+
+            rule "Greet"
+            when
+                String(this == "adult present")
+            then
+            end
+            """;
+
+    @Test
+    void endToEnd_ruleMatchingALogicalFactFiredThenRestore_doesNotFireAgain() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        KieBase kbase = new KieHelper().addContent(CHAINED_ON_LOGICAL_RULES, ResourceType.DRL).build();
+
+        try (KieSession session1 = kbase.newKieSession(null, journalEnv(storage))) {
+            session1.insert(new Person("A", 20));
+            assertThat(session1.fireAllRules()).isEqualTo(2);
+        }
+
+        try (KieSession session2 = kbase.newKieSession(null, journalEnv(storage))) {
+            assertThat(session2.getObjects()).hasSize(2);
+            assertThat(session2.fireAllRules()).isZero();
+        }
+    }
+
+    private static final String TWO_LEVEL_LOGICAL_CHAIN_RULES = """
+            package org.drools.journal.test
+            import org.drools.journal.test.Person
+            rule "Adult"
+            when
+                Person(age >= 18)
+            then
+                drools.insertLogical("adult present");
+            end
+
+            rule "Greet"
+            when
+                String(this == "adult present")
+            then
+                drools.insertLogical("greeted");
+            end
+
+            rule "Log"
+            when
+                String(this == "greeted")
+            then
+            end
+            """;
+
+    @Test
+    void endToEnd_twoLevelLogicalChainThenRestore_nothingFiresAndChainStillRetracts() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        KieBase kbase = new KieHelper().addContent(TWO_LEVEL_LOGICAL_CHAIN_RULES, ResourceType.DRL).build();
+
+        try (KieSession session1 = kbase.newKieSession(null, journalEnv(storage))) {
+            session1.insert(new Person("A", 20));
+            assertThat(session1.fireAllRules()).isEqualTo(3);
+        }
+
+        try (KieSession session2 = kbase.newKieSession(null, journalEnv(storage))) {
+            assertThat(session2.getObjects()).hasSize(3);
+            assertThat(session2.fireAllRules()).isZero();
+
+            // The whole chain is wired back into the TMS: removing the root takes it down.
+            Person a = onlyPerson(session2);
+            session2.delete(session2.getFactHandle(a));
+            session2.fireAllRules();
+            assertThat(session2.getObjects()).isEmpty();
+        }
     }
 }

@@ -23,6 +23,7 @@ import org.drools.journal.api.IndexStatus;
 import org.drools.journal.api.JournalScanner;
 import org.drools.journal.api.JournalStorage;
 import org.drools.journal.api.RetractRecord;
+import org.drools.journal.api.RuleMatchDeleteRecord;
 import org.drools.journal.api.RuleMatchRecord;
 import org.drools.journal.api.SafepointRecord;
 
@@ -219,7 +220,7 @@ public class CompactionCoordinator {
                 liveness.get(pageId)[0]++;
                 liveness.get(pageId)[1]++;
                 factToPages.computeIfAbsent(modify.factHandleId(), k -> new ArrayList<>()).add(pageId);
-            } else if (r instanceof RuleMatchRecord) {
+            } else if (r instanceof RuleMatchRecord || r instanceof RuleMatchDeleteRecord) {
                 liveness.get(pageId)[1]++;
             } else if (r instanceof RetractRecord retract) {
                 liveness.get(pageId)[1]++;
@@ -258,13 +259,16 @@ public class CompactionCoordinator {
         // Phase 2 — WRITE: carry every live fact's records (its insert plus any modify deltas)
         // and every still-live rule match from the source pages into the merged page, in
         // original order. A fact is live if it was never retracted; a RuleMatchRecord is live
-        // while all the facts it references are live (once any is retracted the match tuple can
-        // no longer re-form, so the match is dead weight). Carrying live matches preserves the
-        // restore "already-fired" set (so rules do not re-fire) and the TMS justification for
-        // live logical facts. Order is preserved so restore replays each insert before its
-        // modifies; because the source pages form a contiguous run (see runMergingCycle), no
-        // record outside the run interleaves, so the merged page may occupy the run's slot.
+        // until the engine deleted it (RuleMatchDeleteRecord) or one of its facts is retracted.
+        // Carrying live matches preserves the restore "already-fired" set (so rules do not
+        // re-fire) and the TMS justification for live logical facts. A RuleMatchDeleteRecord is
+        // carried only when its match lies outside the run (an earlier page that stays): dropping
+        // it would bring that match back to life on restore. Order is preserved so restore
+        // replays each insert before its modifies; because the source pages form a contiguous
+        // run (see runMergingCycle), no record outside the run interleaves, so the merged page
+        // may occupy the run's slot.
         final Set<Long> retractedIds = new HashSet<>();
+        final Set<Long> deletedMatchIds = new HashSet<>();
         final List<JournalRecord> mergedLive = new ArrayList<>();
 
         try (JournalScanner scanner = storage.scan(0)) {
@@ -281,13 +285,22 @@ public class CompactionCoordinator {
                 } else if (record instanceof InsertRecord || record instanceof ModifyRecord
                         || record instanceof RuleMatchRecord) {
                     pageBuffer.add(record);
+                } else if (record instanceof RuleMatchDeleteRecord delete) {
+                    deletedMatchIds.add(delete.ruleMatchId());
+                    pageBuffer.add(record);
                 } else if (record instanceof RetractRecord retract) {
                     retractedIds.add(retract.factHandleId());
                 }
             }
             // Trailing open page — no source-page records; discard.
         }
-        mergedLive.removeIf(r -> isDead(r, retractedIds));
+        final Set<Long> matchIdsInRun = new HashSet<>();
+        for (final JournalRecord r : mergedLive) {
+            if (r instanceof RuleMatchRecord match) {
+                matchIdsInRun.add(match.id());
+            }
+        }
+        mergedLive.removeIf(r -> isDead(r, retractedIds, deletedMatchIds, matchIdsInRun));
 
         final List<JournalRecord> mergedRecords = new ArrayList<>(mergedLive);
         mergedRecords.add(new SafepointRecord(-1, 0L));
@@ -298,16 +311,24 @@ public class CompactionCoordinator {
     }
 
     // A carried record is dead if the fact it concerns was retracted. For an insert or modify
-    // that is its own factHandleId; for a rule match it is dead as soon as ANY referenced fact
-    // is retracted, since the match tuple can then never re-form.
-    private static boolean isDead(final JournalRecord record, final Set<Long> retractedIds) {
+    // that is its own factHandleId. A rule match is dead once the engine deleted it, or as soon
+    // as ANY referenced fact is retracted, since the match tuple can then never re-form. A match
+    // delete is dead when the match it deletes is merged in the same run (both go).
+    private static boolean isDead(final JournalRecord record, final Set<Long> retractedIds,
+                                  final Set<Long> deletedMatchIds, final Set<Long> matchIdsInRun) {
         if (record instanceof InsertRecord insert) {
             return retractedIds.contains(insert.factHandleId());
         }
         if (record instanceof ModifyRecord modify) {
             return retractedIds.contains(modify.factHandleId());
         }
+        if (record instanceof RuleMatchDeleteRecord delete) {
+            return matchIdsInRun.contains(delete.ruleMatchId());
+        }
         if (record instanceof RuleMatchRecord match) {
+            if (deletedMatchIds.contains(match.id())) {
+                return true;
+            }
             for (final long factHandleId : match.factHandleIds()) {
                 if (retractedIds.contains(factHandleId)) {
                     return true;

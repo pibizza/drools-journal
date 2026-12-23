@@ -21,5 +21,6 @@ public interface ChronicleDataWriteOps {
     void retract(long factHandleId);
     void modify(long factHandleId, String lambdaClassRef, byte[] parameters);
     void ruleMatch(long id, String packageName, String ruleName, long[] factHandleIds, long[] justifiedFactHandleIds);
+    void ruleMatchDelete(long ruleMatchId);
     void safepoint(long sequenceNo, long timestamp);
 }

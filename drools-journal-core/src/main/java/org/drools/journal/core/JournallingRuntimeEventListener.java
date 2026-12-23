@@ -16,7 +16,9 @@
 package org.drools.journal.core;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.drools.core.common.EqualityKey;
 import org.drools.core.common.InternalFactHandle;
@@ -38,15 +40,21 @@ import org.kie.api.event.rule.ObjectUpdatedEvent;
 import org.kie.api.event.rule.RuleFlowGroupActivatedEvent;
 import org.kie.api.event.rule.RuleFlowGroupDeactivatedEvent;
 import org.kie.api.event.rule.RuleRuntimeEventListener;
-import org.kie.api.runtime.rule.FactHandle;
 import org.kie.api.runtime.rule.Match;
+import org.kie.internal.event.rule.RuleEventListener;
 
-public class JournallingRuntimeEventListener implements RuleRuntimeEventListener, AgendaEventListener {
+public class JournallingRuntimeEventListener
+        implements RuleRuntimeEventListener, AgendaEventListener, RuleEventListener {
 
     private static final long[] NO_IDS = new long[0];
 
     private final JournalStorage journal;
     private final ObjectStorageStrategy strategy;
+    // Journal id of the latest firing of every live fired match. Drools keeps the same Match
+    // object when a tuple fires again (a modify that leaves it true) and creates a new one once
+    // the match is deleted, so object identity is the key. A match leaves the map when the
+    // engine deletes it.
+    private final Map<Match, Long> firedMatchIds = new IdentityHashMap<>();
     private long currentActivationId = -1L;
     private long nextActivationId = 0L;
     private String pendingLambdaClassRef;
@@ -55,6 +63,14 @@ public class JournallingRuntimeEventListener implements RuleRuntimeEventListener
     JournallingRuntimeEventListener(final JournalStorage journal, final ObjectStorageStrategy strategy) {
         this.journal = journal;
         this.strategy = strategy;
+    }
+
+    // Called once after a restore, before the listener is attached: the matches re-formed by the
+    // restore keep their journal id (their deletion or re-firing must name it), and new match ids
+    // continue after the highest one in the journal.
+    void resumeAfterRestore(final Map<Match, Long> restoredMatchIds, final long lastRuleMatchId) {
+        firedMatchIds.putAll(restoredMatchIds);
+        nextActivationId = lastRuleMatchId;
     }
 
     // --- RuleRuntimeEventListener ---
@@ -110,17 +126,23 @@ public class JournallingRuntimeEventListener implements RuleRuntimeEventListener
         currentActivationId = ++nextActivationId;
     }
 
+    // A match that fires again supersedes its previous firing: the previous journal id is deleted
+    // first, so every live match has exactly one live RuleMatchRecord.
     @Override
     public void afterMatchFired(final AfterMatchFiredEvent event) {
-        List<? extends FactHandle> handles = event.getMatch().getFactHandles();
-        long[] ids = handles.stream()
+        Match match = event.getMatch();
+        long[] ids = match.getFactHandles().stream()
                 .mapToLong(h -> ((InternalFactHandle) h).getId())
                 .toArray();
         try {
+            Long previous = firedMatchIds.put(match, currentActivationId);
+            if (previous != null) {
+                journal.ruleMatchDelete(previous);
+            }
             journal.ruleMatch(currentActivationId,
-                    event.getMatch().getRule().getPackageName(),
-                    event.getMatch().getRule().getName(), ids,
-                    justifiedFactHandleIds(event.getMatch()));
+                    match.getRule().getPackageName(),
+                    match.getRule().getName(), ids,
+                    justifiedFactHandleIds(match));
         } finally {
             currentActivationId = -1L;
         }
@@ -142,6 +164,19 @@ public class JournallingRuntimeEventListener implements RuleRuntimeEventListener
             ids.add(((BeliefSet) dep.getJustified()).getFactHandle().getId());
         }
         return ids.stream().mapToLong(Long::longValue).toArray();
+    }
+
+    // --- RuleEventListener ---
+
+    // The engine deleted a match: its tuple stopped holding (a modify, a retract, a negated fact
+    // arriving). It is not called for an explicit delete of a logical fact the match justified —
+    // the match is still alive. A match that never fired has no journal id and is ignored.
+    @Override
+    public void onDeleteMatch(final Match match) {
+        Long id = firedMatchIds.remove(match);
+        if (id != null) {
+            journal.ruleMatchDelete(id);
+        }
     }
 
     @Override public void matchCreated(final MatchCreatedEvent event) {}

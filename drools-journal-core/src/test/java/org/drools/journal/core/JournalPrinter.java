@@ -29,6 +29,7 @@ import org.drools.journal.api.JournalRecord;
 import org.drools.journal.api.JournalStorage;
 import org.drools.journal.api.ModifyRecord;
 import org.drools.journal.api.RetractRecord;
+import org.drools.journal.api.RuleMatchDeleteRecord;
 import org.drools.journal.api.RuleMatchRecord;
 import org.drools.journal.api.SafepointRecord;
 
@@ -53,6 +54,7 @@ public final class JournalPrinter {
         if (record instanceof InsertRecord r)            return renderInsert(r);
         if (record instanceof RetractRecord r)           return "RETRACT  id=" + r.factHandleId();
         if (record instanceof RuleMatchRecord r)         return renderMatch(r);
+        if (record instanceof RuleMatchDeleteRecord r)   return "MATCH-DELETE  id=" + r.ruleMatchId();
         if (record instanceof SafepointRecord r)         return "SAFEPOINT  seq=" + r.sequenceNo();
         if (record instanceof ModifyRecord r)            return "MODIFY  id=" + r.factHandleId() + "  lambda=" + r.lambdaClassRef();
         return "UNKNOWN  " + record.getClass().getSimpleName();

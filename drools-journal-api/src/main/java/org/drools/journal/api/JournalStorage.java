@@ -99,6 +99,15 @@ public interface JournalStorage extends AutoCloseable {
     }
 
     /**
+     * Records that a previously journaled fired match is no longer live.
+     *
+     * @param ruleMatchId id of the {@link RuleMatchRecord} being deleted
+     * @return position assigned to this record
+     * @see RuleMatchDeleteRecord
+     */
+    long ruleMatchDelete(long ruleMatchId);
+
+    /**
      * Records the start of a compaction cycle. The preparing page is not yet
      * canonical; {@code replacedPageIds} remain live until the matching
      * {@link #compactionCommit}.

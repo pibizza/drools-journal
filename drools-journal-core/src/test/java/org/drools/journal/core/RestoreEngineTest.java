@@ -20,6 +20,8 @@ import org.drools.journal.api.JournalRecord;
 import org.drools.journal.api.JournalScanner;
 import org.drools.journal.api.JournalSchemaEvolutionException;
 import org.drools.journal.api.ModifyLambdaRegistry;
+import org.drools.journal.api.RuleMatchDeleteRecord;
+import org.drools.journal.api.RuleMatchRecord;
 import org.drools.journal.api.SafepointRecord;
 import org.junit.jupiter.api.Test;
 
@@ -43,6 +45,24 @@ class RestoreEngineTest {
         RestoreEngine.ScanResult result = new RestoreEngine(null, new ModifyLambdaRegistry()).scan(records);
 
         assertThat(result.survivingFacts()).containsOnlyKeys(1L);
+    }
+
+    @Test
+    void scan_deletedMatch_isNeitherFiredNorJustifyingAndStillCountsForTheNextId() {
+        JournalScanner records = scannerOf(
+                new InsertRecord(1L, false, -1L, new EmbedStrategy().store(20, null)),
+                new InsertRecord(2L, true, 1L, new EmbedStrategy().store("adult", null)),
+                new RuleMatchRecord(1L, "pkg", "Adult", new long[]{1L}, new long[]{2L}),
+                new RuleMatchRecord(2L, "pkg", "Other", new long[]{1L}),
+                new RuleMatchDeleteRecord(1L),
+                new SafepointRecord(1L, 0L));
+
+        RestoreEngine.ScanResult result = new RestoreEngine(null, new ModifyLambdaRegistry()).scan(records);
+
+        assertThat(result.firedMatches()).extracting(RuleMatchRecord::id).containsExactly(2L);
+        assertThat(result.firedMatchesById()).containsOnlyKeys(2L);
+        assertThat(result.pendingTmsLinks()).isEmpty();
+        assertThat(result.lastRuleMatchId()).isEqualTo(2L);
     }
 
     /** A scanner over a fixed sequence of records, all on one page. */

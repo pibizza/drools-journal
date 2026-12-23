@@ -19,6 +19,7 @@ import org.drools.journal.api.InsertRecord;
 import org.drools.journal.api.JournalRecord;
 import org.drools.journal.api.ModifyRecord;
 import org.drools.journal.api.RetractRecord;
+import org.drools.journal.api.RuleMatchDeleteRecord;
 import org.drools.journal.api.RuleMatchRecord;
 import org.drools.journal.api.SafepointRecord;
 
@@ -58,6 +59,11 @@ public final class ChronicleDataRecordHandler implements ChronicleDataWriteOps {
     public void ruleMatch(final long id, final String packageName, final String ruleName, final long[] factHandleIds,
                           final long[] justifiedFactHandleIds) {
         pending = new RuleMatchRecord(id, packageName, ruleName, factHandleIds, justifiedFactHandleIds);
+    }
+
+    @Override
+    public void ruleMatchDelete(final long ruleMatchId) {
+        pending = new RuleMatchDeleteRecord(ruleMatchId);
     }
 
     @Override
