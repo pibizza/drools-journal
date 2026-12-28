@@ -309,6 +309,31 @@ Hard-won implementation lessons specific to this project.
 
 ---
 
+## 2026-12-28 — Order of events in a TMS retraction cascade
+
+Retracting a stated fact that a fired match stands on, where the match justifies
+logical facts, produces events in this order. Each becomes a record:
+
+1. `objectDeleted` for the stated fact → `RETRACT`;
+2. `onDeleteMatch` for the match → `MATCH-DELETE`;
+3. `objectDeleted` for **each** logical fact the TMS withdraws → `RETRACT`.
+
+So logical facts do get a `RETRACT` when the TMS withdraws them, not only on an
+explicit delete. The justifier's death comes *before* the logical fact's retract, so
+inside `objectDeleted` a dead justifier is already gone from `firedMatchIds`. That can
+tell a TMS withdrawal apart from an explicit delete of a logical fact, which fires no
+`onDeleteMatch` (#84).
+
+Related: `session.update` without a staged modify is journaled as an `InsertRecord`
+with the same id, so an `INSERT` is not always a birth (#84 adds `UPDATE`).
+
+**Context:** #65 follow-ups; golden tests
+`JournalledKieSessionTest.retractAndFire_factOfFiredMatch_journalsMatchDelete` and
+`retractAndFire_justifierOfTwoLogicalFacts_journalsRetractOfEach`. `JournalPrinter`
+renders id lists without spaces (`justifies=[2,3]`).
+
+---
+
 ## 2026-07-15 — `DrlNameExpr.toString()` crashes with ClassCastException
 
 MVEL parser produces `DrlNameExpr` nodes instead of standard JavaParser `NameExpr`. Calling `toString()` on any AST subtree containing `DrlNameExpr` throws `ClassCastException` because `DefaultPrettyPrinterVisitor` cannot be cast to `DrlVoidVisitor`.
