@@ -368,6 +368,65 @@ class JournalledKieSessionTest {
     }
 
     @Test
+    void retractAndFire_factOfFiredMatch_journalsMatchDelete() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+
+        try (KieSession session = new KieHelper().addContent(PLAIN_ADULT_RULE, ResourceType.DRL)
+                .build().newKieSession(null, journalEnv(storage))) {
+            FactHandle handle = session.insert(new Person("A", 20));
+            session.fireAllRules();
+            session.delete(handle);
+            session.fireAllRules();
+        }
+
+        assertThat(storage).hasToString("""
+                INSERT  id=1  Person(A:20)
+                MATCH  id=1  pkg=org.drools.journal.test  rule=Adult  facts=[1]
+                SAFEPOINT  seq=0
+                RETRACT  id=1
+                MATCH-DELETE  id=1
+                SAFEPOINT  seq=1
+                """);
+    }
+
+    @Test
+    void retractAndFire_justifierOfTwoLogicalFacts_journalsRetractOfEach() {
+        String drl = """
+                package org.drools.journal.test
+                import org.drools.journal.test.Person
+                rule "Adult"
+                when
+                    $p: Person(age >= 18)
+                then
+                    drools.insertLogical("first");
+                    drools.insertLogical("second");
+                end
+                """;
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+
+        try (KieSession session = new KieHelper().addContent(drl, ResourceType.DRL)
+                .build().newKieSession(null, journalEnv(storage))) {
+            FactHandle handle = session.insert(new Person("A", 20));
+            session.fireAllRules();
+            session.delete(handle);
+            session.fireAllRules();
+        }
+
+        assertThat(storage).hasToString("""
+                INSERT  id=1  Person(A:20)
+                INSERT  id=2  logical  justifiedBy=1  String(first)
+                INSERT  id=3  logical  justifiedBy=1  String(second)
+                MATCH  id=1  pkg=org.drools.journal.test  rule=Adult  facts=[1]  justifies=[2,3]
+                SAFEPOINT  seq=0
+                RETRACT  id=1
+                MATCH-DELETE  id=1
+                RETRACT  id=2
+                RETRACT  id=3
+                SAFEPOINT  seq=1
+                """);
+    }
+
+    @Test
     void insertAndFire_negatedFactArrives_journalsMatchDelete() {
         InMemoryJournalStorage storage = new InMemoryJournalStorage();
 
