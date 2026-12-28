@@ -8,7 +8,7 @@ Promote to an ADR when ready to decide; discard when no longer relevant.
 ## 2026-12-23 — Records that kill something outside a mid-journal compaction run
 
 **Priority:** high
-**Status:** active
+**Status:** promoted
 
 In JOURNAL mode compaction merges contiguous runs of sparse pages that need not
 start at the beginning of the journal. A record that "kills" something written in
@@ -23,7 +23,9 @@ possibly open its own issue.
 **Context:** Design discussion for #65 point 3 (journaling `onDeleteMatch`), while
 checking how `CompactionCoordinator.compact` handles the new record.
 
-**Promoted to:**
+**Promoted to:** #84 (explicit lifecycle records), #85 (lifecycle-based
+compaction) — design `specs/2026-12-28-explicit-lifecycle-compaction-design.md`.
+The retract bug is verified (spec example E2).
 
 ## 2026-12-23 — Fact handle ids after a restore may not match the journaled ones
 
@@ -41,7 +43,7 @@ a surviving one, then a retract/update after the restart.
 **Context:** #65, while seeding the match-id counter from the journal after a
 restore; noticed that the tests only pass because their fact ids happen to coincide.
 
-**Promoted to:**
+**Promoted to:** #85 — verify first (invariant I3 of the lifecycle compaction design).
 
 ## 2026-12-23 — Matches accepted during restore regeneration fire unjournaled
 
