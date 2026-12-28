@@ -1,40 +1,44 @@
 # Session Handover — drools-journal
 
-**Date:** 2026-12-23
-**Branch:** `fix/65-tms-journal-consistency` — pushed; all #65 work done, **PR not opened yet**.
+**Date:** 2026-12-28
+**Branch:** `main` is current — #65 merged (PR #86). Next work: a new branch for #84.
 
 ---
 
 ## What Changed This Session
 
-- **#65 points 3–4 done — 8ea33fe.** `RuleMatchDeleteRecord`, written from
-  `RuleEventListener.onDeleteMatch` (the only signal a fired match died; the journal
-  can't infer it — property reactivity, `not`/`exists`). A re-fire deletes the previous
-  id. Restore and compaction drop deleted matches.
-- **Restore bugs fixed along the way:** replay filter no longer stays installed (it
-  blocked every re-fire after a restart); match ids continue from the journal's max;
-  matches on logical facts re-formed in rounds (`wireTms` fixpoint).
-- **Docs — 9bc98d9:** SNAPSHOT spec A.3/B.1/B.4 rewritten (TMS + exact suppression now
-  provided). DESIGN.md synced in 8ea33fe. Issue #65 body updated, all criteria ticked.
-- Spike files deleted; findings in the blog entry.
+- **#65 closed and merged.** Two golden tests pin the retraction cascade shape
+  (`MATCH-DELETE` on retract; a `RETRACT` per TMS-withdrawn logical fact).
+- **Compaction bug verified (pre-existing):** a `RETRACT` in a run whose `INSERT` sits in
+  an earlier page that stays is never carried, so the fact resurrects on restore.
+- **Design agreed, written as a conceptual spec:**
+  `specs/2026-12-28-explicit-lifecycle-compaction-design.md`.
+  - Principle: explicit journal, no clever inference.
+  - New `UPDATE` (fact) and `MATCH-UPDATE` (match, full `justifies` list) records.
+  - Compaction drops a unit only if its birth and death are both in the run.
+- **Issues created** in epic #38 after #65:
+  - #84 — explicit lifecycle records (first);
+  - #85 — lifecycle-based compaction (after #84).
 
 ---
 
 ## Where to Start Next
 
-1. Open the PR for #65 (`Closes #65`) and merge.
-2. **Rediscuss right away** the three `IDEAS.md` entries of 2026-12-23 — first the
-   compaction one: the "carry the delete if its match is outside the run" rule is
-   provisional, and `RetractRecord`s may resurrect facts the same way (verify with a test).
-   Then fact handle ids after restore, and unjournaled fires during regeneration.
+1. Branch from `main` for #84. Read the spec §1–§3, §6–§8 first.
+2. Start with the golden tests for the two new journal shapes (spec §3.1, §3.2), then
+   the listener, restore and Chronicle serialization. Write the ADR for the principle.
+3. Decide the open questions in spec §8 as they come up (re-fire as `MATCH-UPDATE`?).
 
 ---
 
 ## Open Items
 
-- Optional cleanup: `InsertRecord.justifyingRuleMatchId` redundant (unchanged).
-- `drools.update(FactHandle, Object)` in a consequence didn't propagate in a spike — cause unknown.
-- Everything else unchanged — `git show HEAD~1:HANDOFF.md`.
+- **#85 red test E2** is in a local `git stash` ("#85 E2 red test…"). Pop it on the #85
+  branch.
+- **Invariant I3** (fact ids unique after a restore) is unverified and is a prerequisite
+  of #85 (`IDEAS.md`).
+- **Still open in `IDEAS.md`:** unjournaled fires during restore regeneration.
+- `drools.update(FactHandle, Object)` didn't propagate in a spike — cause unknown.
 
 ---
 
@@ -42,7 +46,8 @@
 
 | What | Path |
 |------|------|
-| Session narrative, spike results | `blog/2026-12-23-PaoloB01-match-death-on-record.md` |
-| Follow-ups | `IDEAS.md` (three 2026-12-23 entries) |
-| Restore orchestration | `JournalledRuntimeComponentFactory.restore` |
-| Match lifecycle | `JournallingRuntimeEventListener` |
+| Design for #84 / #85 | `specs/2026-12-28-explicit-lifecycle-compaction-design.md` |
+| Session narrative | `blog/2026-12-28-PaoloB01-stop-deducing-start-journaling.md` |
+| TMS event order gotcha | `IDEAS.md` § Gotchas, 2026-12-28 |
+| Compaction | `CompactionCoordinator.compact` |
+| Journalling listener | `JournallingRuntimeEventListener` |
