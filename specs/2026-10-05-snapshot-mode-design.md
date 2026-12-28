@@ -57,14 +57,20 @@ re-persists the whole fact).
 Explicitly *not* provided (matching STORES_ONLY):
 
 - **No modify-as-delta.** Updates persist a full fact snapshot.
-- **No TMS guarantee.** Surviving logical facts are restored as plain facts; truth
-  maintenance links are not reconstructed.
-- **No exact replay suppression across restore of arbitrarily old matches.** Rules
-  must be re-fire-safe (deterministic, or idempotent side effects). Already-fired
-  activations are suppressed only within the most recent consistency window.
 
-These are the same trade-offs `drools-reliability` STORES_ONLY already makes, and
-are the contract against which parity is tested.
+Provided *beyond* STORES_ONLY *(updated 2026-12-23, #72/#65 — the original
+contract excluded both)*:
+
+- **TMS.** A surviving logical fact is restored with every justification still
+  live at the last safepoint, so it is retracted when its last justification
+  goes — as in a session that never restarted.
+- **Exact replay suppression.** A fired match whose tuple still holds is not
+  re-fired after restore, however old. A match the engine deleted before the
+  restart (its tuple stopped holding) is forgotten, so if the tuple re-forms the
+  rule fires again.
+
+STORES_ONLY makes neither guarantee, so parity tests must not depend on their
+absence: a rule that is re-fire-safe under STORES_ONLY behaves the same here.
 
 ## A.4 API surface
 
@@ -96,10 +102,15 @@ representation) could replace this section without touching Part A.
 
 A SNAPSHOT is realized as an ordinary **merged page** that happens to contain all
 live facts. The compaction machinery already produces, on every merge, a page
-containing only live facts — the liveness accounting in `CompactionCoordinator`
-treats `RuleMatchRecord`/`ModifyRecord` as collectable overhead and carries
-forward only live `InsertRecord`s (plus a trailing `SafepointRecord`). A merged
-page is therefore already a snapshot of live facts.
+containing only live state *(updated 2026-12-23, #72/#65)*: every live
+`InsertRecord` with its `ModifyRecord`s, and every live `RuleMatchRecord` — one
+the engine has not deleted (`RuleMatchDeleteRecord`) and none of whose facts was
+retracted — plus a trailing `SafepointRecord`. Carrying the live matches keeps
+restore's already-fired set and the TMS justifications of live logical facts.
+A `RuleMatchDeleteRecord` is carried only when its match lies in a page outside
+the merged run; SNAPSHOT always merges a prefix of the journal, so in this mode it
+is always dropped together with its match. A merged page is therefore a snapshot
+of live state.
 
 The only missing piece for O(live-facts) restore is a merge that covers **all**
 live pages at once (today's policy merges only the subset of pages below a 30%
@@ -128,8 +139,8 @@ behaviour branches on mode:
   excluding, the active append page reported by `currentPageId()`), and merge them
   into a single merged page with the same four-step protocol:
   1. `compactionPrepare(Pm, replacedPageIds = [all sealed live pages])`
-  2. `writeMergedPage(Pm, liveInserts + trailing SafepointRecord)` — identical
-     construction to today's merge
+  2. `writeMergedPage(Pm, live records + trailing SafepointRecord)` — identical
+     construction to today's merge (see B.1)
   3. `compactionCommit(Pm, replacedPageIds)`
   4. retire the replaced pages after the commit is sealed (as in #34)
 
@@ -142,21 +153,21 @@ write path, listener, agenda, or restore engine.
 
 ## B.3 Restore — unchanged
 
-No code change. After a snapshot, `scan()` returns `[snapshot page Pm]` +
-`[pages appended since Pm]`; `ScanCursor` builds `survivingFacts` from the merged
-inserts and `firedMatches` from the post-snapshot `RuleMatchRecord`s. Restore cost
-is O(live facts + records-since-last-snapshot), satisfying guarantee A.2.
+No SNAPSHOT-specific code: restore is shared with JOURNAL mode. After a snapshot,
+`scan()` returns `[snapshot page Pm]` + `[pages appended since Pm]`; `ScanCursor`
+builds `survivingFacts` from the inserts and `firedMatches` from the live
+`RuleMatchRecord`s (carried in Pm, or appended since), dropping those a later
+`RuleMatchDeleteRecord` deletes. Restore cost is O(live facts +
+records-since-last-snapshot), satisfying guarantee A.2.
 
 ## B.4 Logical facts
 
-A surviving logical fact's `InsertRecord` carries `justifyingRuleMatchId`, but the
-justifying `RuleMatchRecord` is dropped when its page is merged. Per the A.3
-contract (no TMS), restore does not attempt TMS wiring for such facts — they are
-re-inserted as plain facts and re-justified naturally by re-propagation if the
-rule re-fires. `ScanCursor` currently always records a `PendingTmsLink` for logical
-inserts; in SNAPSHOT mode these links are ignored during restore orchestration.
-The exact seam is an implementation detail for the plan; the observable contract is
-A.3's "no TMS".
+*(Rewritten 2026-12-23, #72/#65 — the initial strategy dropped the justifying
+matches on merge and restored logical facts as plain facts.)* The justifying
+matches of a live logical fact are live, so the merged page carries them (B.1)
+and restore wires the TMS exactly as in JOURNAL mode: every journaled
+justification whose match re-forms is restored, and matches standing on a logical
+fact (rule chaining) are re-formed in further rounds once that fact is back.
 
 ## B.5 Why this strategy is not less reliable
 
@@ -202,7 +213,8 @@ concerns:
 *Initial strategy:*
 4. Full-merge snapshot compaction policy in `CompactionCoordinator` + aggressive
    retirement (M)
-5. SNAPSHOT-mode logical-fact handling on restore (S)
+5. ~~SNAPSHOT-mode logical-fact handling on restore (S)~~ — no SNAPSHOT-specific
+   handling needed: live justifying matches are carried by every merge (#72/#65)
 
 ## Alternatives considered
 

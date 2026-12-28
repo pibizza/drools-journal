@@ -38,6 +38,7 @@ import org.drools.journal.api.PageRollStrategies;
 import org.drools.journal.api.PageRollStrategy;
 import org.drools.journal.api.Payload;
 import org.drools.journal.api.RetractRecord;
+import org.drools.journal.api.RuleMatchDeleteRecord;
 import org.drools.journal.api.RollDecision;
 import org.drools.journal.api.RuleMatchRecord;
 import org.drools.journal.api.SafepointRecord;
@@ -174,10 +175,20 @@ public final class ChronicleJournalStorage implements JournalStorage {
     }
 
     @Override
-    public long ruleMatch(final long id, final String packageName, final String ruleName, final long[] factHandleIds) {
-        sessionWriter.ruleMatch(id, packageName, ruleName, factHandleIds);
+    public long ruleMatch(final long id, final String packageName, final String ruleName, final long[] factHandleIds,
+                          final long[] justifiedFactHandleIds) {
+        sessionWriter.ruleMatch(id, packageName, ruleName, factHandleIds, justifiedFactHandleIds);
         lastWrittenPosition = activeAppender().lastIndexAppended();
-        maybeRoll(new RuleMatchRecord(id, packageName, ruleName, factHandleIds), factHandleIds.length * 8 + 8);
+        maybeRoll(new RuleMatchRecord(id, packageName, ruleName, factHandleIds, justifiedFactHandleIds),
+                (factHandleIds.length + justifiedFactHandleIds.length) * 8 + 8);
+        return lastWrittenPosition;
+    }
+
+    @Override
+    public long ruleMatchDelete(final long ruleMatchId) {
+        sessionWriter.ruleMatchDelete(ruleMatchId);
+        lastWrittenPosition = activeAppender().lastIndexAppended();
+        maybeRoll(new RuleMatchDeleteRecord(ruleMatchId), 8);
         return lastWrittenPosition;
     }
 
@@ -324,7 +335,9 @@ public final class ChronicleJournalStorage implements JournalStorage {
             case ModifyRecord mr ->
                     w.modify(mr.factHandleId(), mr.lambdaClassRef(), mr.parameters());
             case RuleMatchRecord rm ->
-                    w.ruleMatch(rm.id(), rm.packageName(), rm.ruleName(), rm.factHandleIds());
+                    w.ruleMatch(rm.id(), rm.packageName(), rm.ruleName(), rm.factHandleIds(), rm.justifiedFactHandleIds());
+            case RuleMatchDeleteRecord rd ->
+                    w.ruleMatchDelete(rd.ruleMatchId());
             case SafepointRecord sr ->
                     w.safepoint(sr.sequenceNo(), sr.timestamp());
 

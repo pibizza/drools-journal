@@ -64,6 +64,64 @@ class JournalledKieSessionTest {
             end
             """;
 
+    private static final String ADULT_RULE = """
+            package org.drools.journal.test
+            import org.drools.journal.test.Person
+            rule "Adult"
+            when
+                $p: Person(age >= 18)
+            then
+                drools.insertLogical("adult present");
+            end
+            """;
+
+    private static final String PLAIN_INSERT_RULE = """
+            package org.drools.journal.test
+            rule "PlainInserter"
+            when
+                $i: Integer()
+            then
+                insert("plain");
+            end
+            """;
+
+    private static final String PLAIN_ADULT_RULE = """
+            package org.drools.journal.test
+            import org.drools.journal.test.Person
+            rule "Adult"
+            when
+                $p: Person(age >= 18)
+            then
+            end
+            """;
+
+    private static final String ADULT_UNLESS_ALARM_RULE = """
+            package org.drools.journal.test
+            import org.drools.journal.test.Person
+            rule "Adult"
+            when
+                $p: Person(age >= 18)
+                not String(this == "alarm")
+            then
+            end
+            """;
+
+    // The first adult to fire deletes every other fact, killing their queued, never-fired matches.
+    private static final String ADULT_DELETES_OTHERS_RULE = """
+            package org.drools.journal.test
+            import org.drools.journal.test.Person
+            rule "Adult"
+            when
+                $p: Person(age >= 18)
+            then
+                for (Object o : new java.util.ArrayList(drools.getKieRuntime().getObjects())) {
+                    if (o != $p) {
+                        drools.getKieRuntime().delete(drools.getKieRuntime().getFactHandle(o));
+                    }
+                }
+            end
+            """;
+
     private static Environment journalEnv(final JournalStorage storage) {
         Environment env = KieServices.get().newEnvironment();
         env.set(DurableSessionOption.PROPERTY_NAME, DurableSessionOption.newSession()
@@ -177,7 +235,48 @@ class JournalledKieSessionTest {
         assertThat(storage).hasToString("""
                 INSERT  id=1  Integer(42)
                 INSERT  id=2  logical  justifiedBy=1  String(hello)
-                MATCH  id=1  pkg=org.drools.journal.test  rule=LogicalInserter  facts=[1]
+                MATCH  id=1  pkg=org.drools.journal.test  rule=LogicalInserter  facts=[1]  justifies=[2]
+                SAFEPOINT  seq=0
+                """);
+    }
+
+    @Test
+    void insertLogical_twoMatchesInsertEqualObject_eachMatchRecordsTheJustifiedFact() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+
+        try (KieSession session = new KieHelper().addContent(ADULT_RULE, ResourceType.DRL)
+                .build().newKieSession(null, journalEnv(storage))) {
+            session.insert(new Person("A1", 20));
+            session.insert(new Person("A2", 30));
+            session.fireAllRules();
+        }
+
+        // The second insertLogical adds a justification to the existing fact without an
+        // objectInserted event: only the match record can carry it.
+        assertThat(storage).hasToString("""
+                INSERT  id=1  Person(A1:20)
+                INSERT  id=2  Person(A2:30)
+                INSERT  id=3  logical  justifiedBy=1  String(adult present)
+                MATCH  id=1  pkg=org.drools.journal.test  rule=Adult  facts=[1]  justifies=[3]
+                MATCH  id=2  pkg=org.drools.journal.test  rule=Adult  facts=[2]  justifies=[3]
+                SAFEPOINT  seq=0
+                """);
+    }
+
+    @Test
+    void insert_duringRuleFiring_recordsPlainInsertWithoutJustification() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+
+        try (KieSession session = new KieHelper().addContent(PLAIN_INSERT_RULE, ResourceType.DRL)
+                .build().newKieSession(null, journalEnv(storage))) {
+            session.insert(42);
+            session.fireAllRules();
+        }
+
+        assertThat(storage).hasToString("""
+                INSERT  id=1  Integer(42)
+                INSERT  id=2  String(plain)
+                MATCH  id=1  pkg=org.drools.journal.test  rule=PlainInserter  facts=[1]
                 SAFEPOINT  seq=0
                 """);
     }
@@ -214,6 +313,180 @@ class JournalledKieSessionTest {
                 INSERT  id=1  Ticket(open)
                 MODIFY  id=1  lambda=Rule_CloseTicket_modify_0
                 MATCH  id=1  pkg=org.drools.journal.test  rule=CloseTicket  facts=[1]
+                MATCH-DELETE  id=1
+                SAFEPOINT  seq=0
+                """);
+    }
+
+    @Test
+    void updateAndFire_firedMatchNoLongerHolds_journalsMatchDelete() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+
+        try (KieSession session = new KieHelper().addContent(PLAIN_ADULT_RULE, ResourceType.DRL)
+                .build().newKieSession(null, journalEnv(storage))) {
+            Person a = new Person("A", 20);
+            FactHandle handle = session.insert(a);
+            session.fireAllRules();
+            a.setAge(15);
+            session.update(handle, a);
+            session.fireAllRules();
+        }
+
+        assertThat(storage).hasToString("""
+                INSERT  id=1  Person(A:20)
+                MATCH  id=1  pkg=org.drools.journal.test  rule=Adult  facts=[1]
+                SAFEPOINT  seq=0
+                INSERT  id=1  Person(A:15)
+                MATCH-DELETE  id=1
+                SAFEPOINT  seq=1
+                """);
+    }
+
+    @Test
+    void updateAndFire_firedMatchStillHolds_deletesSupersededMatchBeforeRefire() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+
+        try (KieSession session = new KieHelper().addContent(PLAIN_ADULT_RULE, ResourceType.DRL)
+                .build().newKieSession(null, journalEnv(storage))) {
+            Person a = new Person("A", 20);
+            FactHandle handle = session.insert(a);
+            session.fireAllRules();
+            a.setAge(25);
+            session.update(handle, a);
+            session.fireAllRules();
+        }
+
+        assertThat(storage).hasToString("""
+                INSERT  id=1  Person(A:20)
+                MATCH  id=1  pkg=org.drools.journal.test  rule=Adult  facts=[1]
+                SAFEPOINT  seq=0
+                INSERT  id=1  Person(A:25)
+                MATCH-DELETE  id=1
+                MATCH  id=2  pkg=org.drools.journal.test  rule=Adult  facts=[1]
+                SAFEPOINT  seq=1
+                """);
+    }
+
+    @Test
+    void retractAndFire_factOfFiredMatch_journalsMatchDelete() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+
+        try (KieSession session = new KieHelper().addContent(PLAIN_ADULT_RULE, ResourceType.DRL)
+                .build().newKieSession(null, journalEnv(storage))) {
+            FactHandle handle = session.insert(new Person("A", 20));
+            session.fireAllRules();
+            session.delete(handle);
+            session.fireAllRules();
+        }
+
+        assertThat(storage).hasToString("""
+                INSERT  id=1  Person(A:20)
+                MATCH  id=1  pkg=org.drools.journal.test  rule=Adult  facts=[1]
+                SAFEPOINT  seq=0
+                RETRACT  id=1
+                MATCH-DELETE  id=1
+                SAFEPOINT  seq=1
+                """);
+    }
+
+    @Test
+    void retractAndFire_justifierOfTwoLogicalFacts_journalsRetractOfEach() {
+        String drl = """
+                package org.drools.journal.test
+                import org.drools.journal.test.Person
+                rule "Adult"
+                when
+                    $p: Person(age >= 18)
+                then
+                    drools.insertLogical("first");
+                    drools.insertLogical("second");
+                end
+                """;
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+
+        try (KieSession session = new KieHelper().addContent(drl, ResourceType.DRL)
+                .build().newKieSession(null, journalEnv(storage))) {
+            FactHandle handle = session.insert(new Person("A", 20));
+            session.fireAllRules();
+            session.delete(handle);
+            session.fireAllRules();
+        }
+
+        assertThat(storage).hasToString("""
+                INSERT  id=1  Person(A:20)
+                INSERT  id=2  logical  justifiedBy=1  String(first)
+                INSERT  id=3  logical  justifiedBy=1  String(second)
+                MATCH  id=1  pkg=org.drools.journal.test  rule=Adult  facts=[1]  justifies=[2,3]
+                SAFEPOINT  seq=0
+                RETRACT  id=1
+                MATCH-DELETE  id=1
+                RETRACT  id=2
+                RETRACT  id=3
+                SAFEPOINT  seq=1
+                """);
+    }
+
+    @Test
+    void insertAndFire_negatedFactArrives_journalsMatchDelete() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+
+        try (KieSession session = new KieHelper().addContent(ADULT_UNLESS_ALARM_RULE, ResourceType.DRL)
+                .build().newKieSession(null, journalEnv(storage))) {
+            session.insert(new Person("A", 20));
+            session.fireAllRules();
+            session.insert("alarm");
+            session.fireAllRules();
+        }
+
+        assertThat(storage).hasToString("""
+                INSERT  id=1  Person(A:20)
+                MATCH  id=1  pkg=org.drools.journal.test  rule=Adult  facts=[1]
+                SAFEPOINT  seq=0
+                INSERT  id=2  String(alarm)
+                MATCH-DELETE  id=1
+                SAFEPOINT  seq=1
+                """);
+    }
+
+    @Test
+    void updateAndFire_unwatchedPropertyChanged_journalsNoMatchDelete() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+
+        try (KieSession session = new KieHelper().addContent(PLAIN_ADULT_RULE, ResourceType.DRL)
+                .build().newKieSession(null, journalEnv(storage))) {
+            Person a = new Person("A", 20);
+            FactHandle handle = session.insert(a);
+            session.fireAllRules();
+            a.setAge(25);
+            session.update(handle, a, "name");
+            session.fireAllRules();
+        }
+
+        assertThat(storage).hasToString("""
+                INSERT  id=1  Person(A:20)
+                MATCH  id=1  pkg=org.drools.journal.test  rule=Adult  facts=[1]
+                SAFEPOINT  seq=0
+                INSERT  id=1  Person(A:25)
+                SAFEPOINT  seq=1
+                """);
+    }
+
+    @Test
+    void fireAllRules_queuedMatchKilledBeforeFiring_journalsNoMatchDelete() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+
+        try (KieSession session = new KieHelper().addContent(ADULT_DELETES_OTHERS_RULE, ResourceType.DRL)
+                .build().newKieSession(null, journalEnv(storage))) {
+            session.insert(new Person("A1", 20));
+            session.insert(new Person("A2", 30));
+            session.fireAllRules();
+        }
+
+        assertThat(storage).hasToString("""
+                INSERT  id=1  Person(A1:20)
+                INSERT  id=2  Person(A2:30)
+                RETRACT  id=2
+                MATCH  id=1  pkg=org.drools.journal.test  rule=Adult  facts=[1]
                 SAFEPOINT  seq=0
                 """);
     }

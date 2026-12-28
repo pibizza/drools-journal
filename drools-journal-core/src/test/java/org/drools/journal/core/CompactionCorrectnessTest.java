@@ -20,6 +20,8 @@ import org.drools.journal.api.JournalRecord;
 import org.drools.journal.api.JournalScanner;
 import org.drools.journal.api.ModifyLambdaRegistry;
 import org.drools.journal.api.ModifyRecord;
+import org.drools.journal.api.RuleMatchDeleteRecord;
+import org.drools.journal.api.RuleMatchRecord;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
@@ -161,6 +163,52 @@ class CompactionCorrectnessTest {
         // fact 1 should survive, and restore must carry no already-fired entry for it.
         RestoreEngine.ScanResult result = new RestoreEngine(storage, new ModifyLambdaRegistry()).scan();
         assertThat(result.survivingFacts()).isEmpty();
+        assertThat(result.firedMatches()).isEmpty();
+    }
+
+    @Test
+    void compact_deletedMatchWithItsDeleteInTheRun_dropsBoth() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        // Page "0": fact 1 live, a rule fired against it.
+        storage.insert(1L, "live");
+        storage.ruleMatch(1L, "org.example", "MyRule", new long[]{1L});
+        storage.safepoint(0);
+        // Page "1": the match died (e.g. a modify made its tuple false) while fact 1 stays live.
+        storage.ruleMatchDelete(1L);
+        storage.safepoint(1);
+
+        CompactionCoordinator.onDemand(storage).compact(Set.of("0", "1"));
+
+        // The match is dead even though its fact is live, and its delete has nothing left to
+        // delete: neither is carried.
+        List<JournalRecord> records = drainAll(storage);
+        assertThat(records).noneMatch(r -> r instanceof RuleMatchRecord || r instanceof RuleMatchDeleteRecord);
+        RestoreEngine.ScanResult result = new RestoreEngine(storage, new ModifyLambdaRegistry()).scan();
+        assertThat(result.survivingFacts()).containsOnlyKeys(1L);
+        assertThat(result.firedMatches()).isEmpty();
+    }
+
+    @Test
+    void compact_deleteInTheRunOfMatchOutsideIt_carriesTheDelete() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        // Page "0" (not merged): fact 1 live, a rule fired against it.
+        storage.insert(1L, "live");
+        storage.ruleMatch(1L, "org.example", "MyRule", new long[]{1L});
+        storage.safepoint(0);
+        // Page "1": the match died.
+        storage.ruleMatchDelete(1L);
+        storage.safepoint(1);
+        // Page "2": unrelated dead fact.
+        storage.insert(2L, "dead");
+        storage.retract(2L);
+        storage.safepoint(2);
+
+        CompactionCoordinator.onDemand(storage).compact(Set.of("1", "2"));
+
+        // The match lives in page "0", outside the run: dropping its delete would bring the
+        // match back to life on restore.
+        assertThat(drainAll(storage)).contains(new RuleMatchDeleteRecord(1L));
+        RestoreEngine.ScanResult result = new RestoreEngine(storage, new ModifyLambdaRegistry()).scan();
         assertThat(result.firedMatches()).isEmpty();
     }
 

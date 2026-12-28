@@ -78,13 +78,34 @@ public interface JournalStorage extends AutoCloseable {
     /**
      * Records that a rule activation fired.
      *
-     * @param id            surrogate key for this activation
-     * @param packageName   package of the rule that fired
-     * @param ruleName      name of the rule that fired
-     * @param factHandleIds IDs of the facts that matched the rule
+     * @param id                     surrogate key for this activation
+     * @param packageName            package of the rule that fired
+     * @param ruleName               name of the rule that fired
+     * @param factHandleIds          IDs of the facts that matched the rule
+     * @param justifiedFactHandleIds IDs of the logical facts this firing justifies; empty if none
      * @return position assigned to this record
      */
-    long ruleMatch(long id, String packageName, String ruleName, long[] factHandleIds);
+    long ruleMatch(long id, String packageName, String ruleName, long[] factHandleIds,
+                   long[] justifiedFactHandleIds);
+
+    /**
+     * Records that a rule activation fired without justifying any logical fact.
+     *
+     * @see #ruleMatch(long, String, String, long[], long[])
+     */
+    default long ruleMatch(final long id, final String packageName, final String ruleName,
+                           final long[] factHandleIds) {
+        return ruleMatch(id, packageName, ruleName, factHandleIds, new long[0]);
+    }
+
+    /**
+     * Records that a previously journaled fired match is no longer live.
+     *
+     * @param ruleMatchId id of the {@link RuleMatchRecord} being deleted
+     * @return position assigned to this record
+     * @see RuleMatchDeleteRecord
+     */
+    long ruleMatchDelete(long ruleMatchId);
 
     /**
      * Records the start of a compaction cycle. The preparing page is not yet

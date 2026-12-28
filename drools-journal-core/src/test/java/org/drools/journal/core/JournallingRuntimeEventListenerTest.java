@@ -16,6 +16,8 @@
 package org.drools.journal.core;
 
 import org.drools.core.common.DefaultFactHandle;
+import org.drools.core.common.EqualityKey;
+import org.drools.core.common.InternalFactHandle;
 import org.drools.journal.api.InsertRecord;
 import org.drools.journal.api.ModifyRecord;
 import org.drools.journal.api.RetractRecord;
@@ -62,7 +64,23 @@ class JournallingRuntimeEventListenerTest {
     }
 
     @Test
-    void objectInserted_withActiveActivation_appendsLogicalInsertRecord() {
+    void objectInserted_justifiedHandleWithActiveActivation_appendsLogicalInsertRecord() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        JournallingRuntimeEventListener listener = new JournallingRuntimeEventListener(
+                storage, new EmbedStrategy());
+
+        listener.setCurrentActivationId(99L);
+        DefaultFactHandle handle = new DefaultFactHandle(42L, "hello");
+        handle.setEqualityKey(equalityKey(handle, EqualityKey.JUSTIFIED));
+        listener.objectInserted(insertedEvent(handle, "hello"));
+
+        InsertRecord record = (InsertRecord) storage.currentPage().records.get(0);
+        assertThat(record.logical()).isTrue();
+        assertThat(record.justifyingRuleMatchId()).isEqualTo(99L);
+    }
+
+    @Test
+    void objectInserted_statedHandleWithActiveActivation_appendsNonLogicalInsertRecord() {
         InMemoryJournalStorage storage = new InMemoryJournalStorage();
         JournallingRuntimeEventListener listener = new JournallingRuntimeEventListener(
                 storage, new EmbedStrategy());
@@ -72,8 +90,15 @@ class JournallingRuntimeEventListenerTest {
         listener.objectInserted(insertedEvent(handle, "hello"));
 
         InsertRecord record = (InsertRecord) storage.currentPage().records.get(0);
-        assertThat(record.logical()).isTrue();
-        assertThat(record.justifyingRuleMatchId()).isEqualTo(99L);
+        assertThat(record.logical()).isFalse();
+        assertThat(record.justifyingRuleMatchId()).isEqualTo(-1L);
+    }
+
+    private static EqualityKey equalityKey(final DefaultFactHandle handle, final int status) {
+        return new EqualityKey(handle, status) {
+            @Override public InternalFactHandle getLogicalFactHandle() { return handle; }
+            @Override public void setLogicalFactHandle(final InternalFactHandle logicalFactHandle) {}
+        };
     }
 
     @Test

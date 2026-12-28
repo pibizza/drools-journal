@@ -23,6 +23,7 @@ import org.drools.journal.api.EmbeddedPayload;
 import org.drools.journal.api.InsertRecord;
 import org.drools.journal.api.JournalRecord;
 import org.drools.journal.api.JournalScanner;
+import org.drools.journal.api.RuleMatchDeleteRecord;
 import org.drools.journal.api.SafepointRecord;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -169,6 +170,32 @@ class ChronicleJournalStorageTest {
                 assertThat(scanner.currentPageId()).isEqualTo("m-1");
                 assertThat(((InsertRecord) scanner.next()).factHandleId()).isEqualTo(1L);
                 assertThat(((InsertRecord) scanner.next()).factHandleId()).isEqualTo(2L);
+                assertThat(scanner.hasNext()).isFalse();
+            }
+        }
+    }
+
+    @Test
+    void compaction_mergedPageCarriesRuleMatchDeleteRecord() {
+        String path = tempDir.resolve("journal").toString();
+        try (ChronicleJournalStorage storage = ChronicleJournalStorage.atPath(path)) {
+            storage.insert(1L, new EmbeddedPayload(new byte[]{10}));
+            storage.safepoint();
+            storage.ruleMatchDelete(5L);
+            storage.safepoint();
+
+            List<JournalRecord> mergedRecords = List.of(
+                    new InsertRecord(1L, false, -1L, new EmbeddedPayload(new byte[]{10})),
+                    new RuleMatchDeleteRecord(5L)
+            );
+            storage.compactionPrepare("m-1", new String[]{"0", "1"});
+            storage.writeMergedPage("m-1", mergedRecords);
+            storage.compactionCommit("m-1", new String[]{"0", "1"});
+
+            try (JournalScanner scanner = storage.scan(0)) {
+                assertThat(scanner.currentPageId()).isEqualTo("m-1");
+                assertThat(((InsertRecord) scanner.next()).factHandleId()).isEqualTo(1L);
+                assertThat(scanner.next()).isEqualTo(new RuleMatchDeleteRecord(5L));
                 assertThat(scanner.hasNext()).isFalse();
             }
         }

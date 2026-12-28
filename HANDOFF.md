@@ -1,58 +1,48 @@
 # Session Handover — drools-journal
 
-**Date:** 2026-12-15
-**Branch:** `fix/78-chronicle-sealed-pages-only` — #78 code, ADR-0006 and this
-handover; PR into `main` opened and merged at session end.
+**Date:** 2026-12-23
+**Branch:** `fix/65-tms-journal-consistency` — pushed; all #65 work done, **PR not opened yet**.
 
 ---
 
 ## What Changed This Session
 
-- **Workflow:** epic branches dropped (#80, #81, #82). One branch per issue from
-  `main`; handover and docs travel on the issue branch; `main` is protected
-  (PRs only). #38 is a tracking checklist; `design/JOURNAL.md` is historical.
-  20 merged branches deleted.
-- **#78 done.** ADR-0006: an unsealed page is never restored (storage guarantees
-  it, restore checks again). Chronicle writes `pageSealed` only at the safepoint;
-  `atPath()` starts at `highestPageCounter() + 1` and deletes later page dirs;
-  size/count rolls throw. `JournalStorage.discardUnsealed()` runs at session
-  start. `RestoreEngine` discards records after the last safepoint. Every sealed
-  page ends with a `SafepointRecord`. 191 tests green.
-- **Original spec** copied verbatim to `specs/2026-04-09-original-design-spec.md`,
-  linked from CLAUDE.md and DESIGN.md.
+- **#65 points 3–4 done — 8ea33fe.** `RuleMatchDeleteRecord`, written from
+  `RuleEventListener.onDeleteMatch` (the only signal a fired match died; the journal
+  can't infer it — property reactivity, `not`/`exists`). A re-fire deletes the previous
+  id. Restore and compaction drop deleted matches.
+- **Restore bugs fixed along the way:** replay filter no longer stays installed (it
+  blocked every re-fire after a restart); match ids continue from the journal's max;
+  matches on logical facts re-formed in rounds (`wireTms` fixpoint).
+- **Docs — 9bc98d9:** SNAPSHOT spec A.3/B.1/B.4 rewritten (TMS + exact suppression now
+  provided). DESIGN.md synced in 8ea33fe. Issue #65 body updated, all criteria ticked.
+- Spike files deleted; findings in the blog entry.
 
 ---
 
 ## Where to Start Next
 
-**#65** (SNAPSHOT restore: surviving logical facts as plain facts) on
-`feat/65-…` from `main`, then #62 → #63. #74 and #76 need discussion before code.
+1. Open the PR for #65 (`Closes #65`) and merge.
+2. **Rediscuss right away** the three `IDEAS.md` entries of 2026-12-23 — first the
+   compaction one: the "carry the delete if its match is outside the run" rule is
+   provisional, and `RetractRecord`s may resurrect facts the same way (verify with a test).
+   Then fact handle ids after restore, and unjournaled fires during regeneration.
 
 ---
 
-## Open Items / Notes
+## Open Items
 
-- 7 branches to check: `refactor/object-storage-strategy-payload` (2 unmerged
-  commits), `refactor/remove-journalled-entry-point` (1), `refactor/test-naming`
-  (1), each with a worktree in `.worktrees/`; local-only
-  `chore/gitignore-local-settings`, `feat/35-external-ref-load`,
-  `feat/37-journal-benchmarks`, `refactor/semantic-write-api`.
-- DESIGN.md: Restore Phase 0 still describes scanning compaction records
-  (superseded by the catalog, #56); the Chronicle section still says "One
-  Chronicle Queue instance per session directory" (stale since ADR-0002).
-- ADR-0003 is *Proposed* in the file but *Accepted* in INDEX.md.
-- Chronicle `atPath()` assumes one writer per journal (it deletes unsealed page
-  dirs on open).
-- #55 (catalogWriter concurrency): unchanged.
+- Optional cleanup: `InsertRecord.justifyingRuleMatchId` redundant (unchanged).
+- `drools.update(FactHandle, Object)` in a consequence didn't propagate in a spike — cause unknown.
+- Everything else unchanged — `git show HEAD~1:HANDOFF.md`.
 
 ---
 
-## References (locate on demand)
+## References
 
 | What | Path |
 |------|------|
-| Original design spec | `specs/2026-04-09-original-design-spec.md` |
-| Unsealed-page invariant | `adr/0006-unsealed-pages-are-never-restored.md` |
-| Page model | `adr/0005-one-logical-page-equals-one-physical-page.md` |
-| Chronicle storage | `drools-journal-chronicle/.../ChronicleJournalStorage.java` |
-| Latest blog | `blog/2026-12-15-PaoloB01-unsealed-page-never-restored.md` |
+| Session narrative, spike results | `blog/2026-12-23-PaoloB01-match-death-on-record.md` |
+| Follow-ups | `IDEAS.md` (three 2026-12-23 entries) |
+| Restore orchestration | `JournalledRuntimeComponentFactory.restore` |
+| Match lifecycle | `JournallingRuntimeEventListener` |

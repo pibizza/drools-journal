@@ -206,6 +206,46 @@ class ChronicleJournalledKieSessionIT {
         }
     }
 
+    private static final String ADULT_RULE = """
+            package org.drools.journal.test
+            import org.drools.journal.test.Person
+            rule "Adult"
+            when
+                $p: Person(age >= 18)
+            then
+                drools.insertLogical("adult present");
+            end
+            """;
+
+    @Test
+    void compactNow_snapshotModeTwoJustifications_logicalFactSurvivesLosingOneAfterReopen() {
+        KieBase kbase = new KieHelper().addContent(ADULT_RULE, ResourceType.DRL).build();
+        String journalPath = tempDir.resolve("snapshot-two-justifications").toString();
+
+        try (ChronicleJournalStorage storage = ChronicleJournalStorage.atPath(journalPath);
+             KieSession session = kbase.newKieSession(null, snapshotEnv(storage))) {
+            session.insert(new Person("A1", 20));
+            session.fireAllRules();                       // page "0": logical fact, first justification
+            session.insert(new Person("A2", 30));
+            session.fireAllRules();                       // page "1": second justification only
+            ((JournalledKieSession) session).compactNow(); // "0" + "1" -> merged page
+        }
+
+        // The merged page must carry both justifications through Chronicle.
+        try (ChronicleJournalStorage storage = ChronicleJournalStorage.atPath(journalPath);
+             KieSession session = kbase.newKieSession(null, journalEnv(storage))) {
+            assertThat(session.getObjects(o -> o instanceof String)).singleElement().isEqualTo("adult present");
+            assertThat(session.fireAllRules()).isZero();
+
+            Person a1 = (Person) session.getObjects(o -> o instanceof Person p && p.getName().equals("A1"))
+                    .iterator().next();
+            a1.setAge(10);
+            session.update(session.getFactHandle(a1), a1);
+            session.fireAllRules();
+            assertThat(session.getObjects(o -> o instanceof String)).singleElement().isEqualTo("adult present");
+        }
+    }
+
     private static final String MODIFY_RULE = """
             package org.drools.journal.test;
             import org.drools.journal.test.ChronicleJournalledKieSessionIT.Ticket;
