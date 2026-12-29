@@ -20,8 +20,8 @@ package org.drools.journal.api;
  * the upstream compiler rewrite — see plan Task 15). Records the change rather
  * than the full updated object.
  *
- * <p>Until the compiler rewrite is available, {@code update()} calls fall back
- * to writing a full {@link InsertRecord} snapshot.
+ * <p>An {@code update()} with no staged modify lambda writes a full-state
+ * {@link UpdateRecord} instead.
  *
  * @param factHandleId   fact being modified
  * @param lambdaClassRef deterministic compiler-generated name, e.g. {@code Rule_MyRule_modify_0}

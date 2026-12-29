@@ -42,6 +42,7 @@ import org.drools.journal.api.RuleMatchDeleteRecord;
 import org.drools.journal.api.RollDecision;
 import org.drools.journal.api.RuleMatchRecord;
 import org.drools.journal.api.SafepointRecord;
+import org.drools.journal.api.UpdateRecord;
 import org.drools.journal.chronicle.internal.CatalogIndex;
 import org.drools.journal.chronicle.internal.ChronicleCatalogWriteOps;
 import org.drools.journal.chronicle.internal.ChronicleDataWriteOps;
@@ -163,6 +164,15 @@ public final class ChronicleJournalStorage implements JournalStorage {
         sessionWriter.retract(factHandleId);
         lastWrittenPosition = activeAppender().lastIndexAppended();
         maybeRoll(new RetractRecord(factHandleId), 8);
+        return lastWrittenPosition;
+    }
+
+    @Override
+    public long update(final long factHandleId, final Payload payload) {
+        byte[] encoded = PayloadCodec.encode(payload);
+        sessionWriter.update(factHandleId, encoded);
+        lastWrittenPosition = activeAppender().lastIndexAppended();
+        maybeRoll(new UpdateRecord(factHandleId, payload), encoded.length + 8);
         return lastWrittenPosition;
     }
 
@@ -332,6 +342,8 @@ public final class ChronicleJournalStorage implements JournalStorage {
                     w.insertLogical(ir.factHandleId(), PayloadCodec.encode(ir.payload()), ir.justifyingRuleMatchId());
             case RetractRecord rr ->
                     w.retract(rr.factHandleId());
+            case UpdateRecord ur ->
+                    w.update(ur.factHandleId(), PayloadCodec.encode(ur.payload()));
             case ModifyRecord mr ->
                     w.modify(mr.factHandleId(), mr.lambdaClassRef(), mr.parameters());
             case RuleMatchRecord rm ->

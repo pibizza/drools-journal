@@ -107,7 +107,7 @@ public class JournallingRuntimeEventListener
             pendingLambdaClassRef = null;
             pendingParams = null;
         } else {
-            journal.insert(handle.getId(), strategy.store(event.getObject(), handle));
+            journal.update(handle.getId(), strategy.store(event.getObject(), handle));
         }
     }
 

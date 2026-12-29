@@ -102,22 +102,6 @@ class JournallingRuntimeEventListenerTest {
     }
 
     @Test
-    void objectUpdated_appendsNonLogicalInsertRecord() {
-        InMemoryJournalStorage storage = new InMemoryJournalStorage();
-        JournallingRuntimeEventListener listener = new JournallingRuntimeEventListener(
-                storage, new EmbedStrategy());
-
-        DefaultFactHandle handle = new DefaultFactHandle(42L, "updated");
-        listener.objectUpdated(updatedEvent(handle, "updated", "old"));
-
-        assertThat(storage.size()).isEqualTo(1);
-        InsertRecord record = (InsertRecord) storage.currentPage().records.get(0);
-        assertThat(record.factHandleId()).isEqualTo(42L);
-        assertThat(record.logical()).isFalse();
-        assertThat(record.justifyingRuleMatchId()).isEqualTo(-1L);
-    }
-
-    @Test
     void objectUpdated_withStagedModify_writesModifyRecord() {
         InMemoryJournalStorage storage = new InMemoryJournalStorage();
         JournallingRuntimeEventListener listener = new JournallingRuntimeEventListener(
@@ -135,7 +119,7 @@ class JournallingRuntimeEventListenerTest {
     }
 
     @Test
-    void objectUpdated_withoutStagedModify_writesInsertRecord() {
+    void objectUpdated_withoutStagedModify_writesUpdateRecord() {
         InMemoryJournalStorage storage = new InMemoryJournalStorage();
         JournallingRuntimeEventListener listener = new JournallingRuntimeEventListener(
                 storage, new EmbedStrategy());
@@ -143,9 +127,9 @@ class JournallingRuntimeEventListenerTest {
         DefaultFactHandle handle = new DefaultFactHandle(42L, "updated");
         listener.objectUpdated(updatedEvent(handle, "updated", "old"));
 
-        assertThat(storage.size()).isEqualTo(1);
-        InsertRecord record = (InsertRecord) storage.currentPage().records.get(0);
-        assertThat(record.factHandleId()).isEqualTo(42L);
+        assertThat(storage).hasToString("""
+                UPDATE  id=42  String(updated)
+                """);
     }
 
     private static ObjectInsertedEvent insertedEvent(final FactHandle handle, final Object object) {

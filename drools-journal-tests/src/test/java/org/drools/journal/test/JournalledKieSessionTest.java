@@ -174,7 +174,7 @@ class JournalledKieSessionTest {
     }
 
     @Test
-    void update_insertedFact_producesInsertSnapshotWithSameHandleId() {
+    void update_insertedFact_journalsUpdateWithSameHandleId() {
         InMemoryJournalStorage storage = new InMemoryJournalStorage();
 
         try (KieSession session = new KieHelper().addContent(RULE, ResourceType.DRL)
@@ -185,7 +185,7 @@ class JournalledKieSessionTest {
 
         assertThat(storage).hasToString("""
                 INSERT  id=1  Integer(42)
-                INSERT  id=1  Integer(99)
+                UPDATE  id=1  Integer(99)
                 """);
     }
 
@@ -336,7 +336,7 @@ class JournalledKieSessionTest {
                 INSERT  id=1  Person(A:20)
                 MATCH  id=1  pkg=org.drools.journal.test  rule=Adult  facts=[1]
                 SAFEPOINT  seq=0
-                INSERT  id=1  Person(A:15)
+                UPDATE  id=1  Person(A:15)
                 MATCH-DELETE  id=1
                 SAFEPOINT  seq=1
                 """);
@@ -360,7 +360,7 @@ class JournalledKieSessionTest {
                 INSERT  id=1  Person(A:20)
                 MATCH  id=1  pkg=org.drools.journal.test  rule=Adult  facts=[1]
                 SAFEPOINT  seq=0
-                INSERT  id=1  Person(A:25)
+                UPDATE  id=1  Person(A:25)
                 MATCH-DELETE  id=1
                 MATCH  id=2  pkg=org.drools.journal.test  rule=Adult  facts=[1]
                 SAFEPOINT  seq=1
@@ -466,7 +466,7 @@ class JournalledKieSessionTest {
                 INSERT  id=1  Person(A:20)
                 MATCH  id=1  pkg=org.drools.journal.test  rule=Adult  facts=[1]
                 SAFEPOINT  seq=0
-                INSERT  id=1  Person(A:25)
+                UPDATE  id=1  Person(A:25)
                 SAFEPOINT  seq=1
                 """);
     }

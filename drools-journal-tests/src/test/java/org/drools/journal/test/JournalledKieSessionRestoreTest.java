@@ -437,7 +437,7 @@ class JournalledKieSessionRestoreTest {
                 INSERT  id=1  Person(A:20)
                 MATCH  id=1  pkg=org.drools.journal.test  rule=Adult  facts=[1]
                 SAFEPOINT  seq=0
-                INSERT  id=1  Person(A:25)
+                UPDATE  id=1  Person(A:25)
                 MATCH-DELETE  id=1
                 MATCH  id=2  pkg=org.drools.journal.test  rule=Adult  facts=[1]
                 SAFEPOINT  seq=1
@@ -465,10 +465,10 @@ class JournalledKieSessionRestoreTest {
                 INSERT  id=1  Person(A:20)
                 MATCH  id=1  pkg=org.drools.journal.test  rule=Adult  facts=[1]
                 SAFEPOINT  seq=0
-                INSERT  id=1  Person(A:15)
+                UPDATE  id=1  Person(A:15)
                 MATCH-DELETE  id=1
                 SAFEPOINT  seq=1
-                INSERT  id=1  Person(A:25)
+                UPDATE  id=1  Person(A:25)
                 MATCH  id=2  pkg=org.drools.journal.test  rule=Adult  facts=[1]
                 SAFEPOINT  seq=2
                 """);

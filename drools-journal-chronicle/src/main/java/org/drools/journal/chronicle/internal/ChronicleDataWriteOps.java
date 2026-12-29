@@ -19,6 +19,7 @@ public interface ChronicleDataWriteOps {
     void insert(long factHandleId, byte[] payload);
     void insertLogical(long factHandleId, byte[] payload, long justifyingRuleMatchId);
     void retract(long factHandleId);
+    void update(long factHandleId, byte[] payload);
     void modify(long factHandleId, String lambdaClassRef, byte[] parameters);
     void ruleMatch(long id, String packageName, String ruleName, long[] factHandleIds, long[] justifiedFactHandleIds);
     void ruleMatchDelete(long ruleMatchId);

@@ -28,10 +28,12 @@ import org.drools.journal.api.InsertRecord;
 import org.drools.journal.api.JournalRecord;
 import org.drools.journal.api.JournalStorage;
 import org.drools.journal.api.ModifyRecord;
+import org.drools.journal.api.Payload;
 import org.drools.journal.api.RetractRecord;
 import org.drools.journal.api.RuleMatchDeleteRecord;
 import org.drools.journal.api.RuleMatchRecord;
 import org.drools.journal.api.SafepointRecord;
+import org.drools.journal.api.UpdateRecord;
 
 /**
  * Renders a {@link JournalStorage} as a human-readable multiline string for use
@@ -53,6 +55,7 @@ public final class JournalPrinter {
     private static String render(final JournalRecord record) {
         if (record instanceof InsertRecord r)            return renderInsert(r);
         if (record instanceof RetractRecord r)           return "RETRACT  id=" + r.factHandleId();
+        if (record instanceof UpdateRecord r)            return "UPDATE  id=" + r.factHandleId() + "  " + renderPayload(r.payload());
         if (record instanceof RuleMatchRecord r)         return renderMatch(r);
         if (record instanceof RuleMatchDeleteRecord r)   return "MATCH-DELETE  id=" + r.ruleMatchId();
         if (record instanceof SafepointRecord r)         return "SAFEPOINT  seq=" + r.sequenceNo();
@@ -65,7 +68,7 @@ public final class JournalPrinter {
         if (r.logical()) {
             sb.append("  logical  justifiedBy=").append(r.justifyingRuleMatchId());
         }
-        sb.append("  ").append(renderPayload(r));
+        sb.append("  ").append(renderPayload(r.payload()));
         return sb.toString();
     }
 
@@ -84,8 +87,8 @@ public final class JournalPrinter {
                 .collect(Collectors.joining(",", "[", "]"));
     }
 
-    private static String renderPayload(final InsertRecord r) {
-        if (r.payload() instanceof EmbeddedPayload p) {
+    private static String renderPayload(final Payload payload) {
+        if (payload instanceof EmbeddedPayload p) {
             try (ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(p.bytes()))) {
                 Object obj = ois.readObject();
                 return obj.getClass().getSimpleName() + "(" + obj + ")";
@@ -93,10 +96,10 @@ public final class JournalPrinter {
                 return "EmbeddedPayload(unreadable)";
             }
         }
-        if (r.payload() instanceof ExternalRef p) {
+        if (payload instanceof ExternalRef p) {
             return "ExternalRef(" + simpleClassName(p.typeName()) + "," + p.dbKey() + ")";
         }
-        return r.payload().getClass().getSimpleName();
+        return payload.getClass().getSimpleName();
     }
 
     private static String simpleClassName(final String fqn) {

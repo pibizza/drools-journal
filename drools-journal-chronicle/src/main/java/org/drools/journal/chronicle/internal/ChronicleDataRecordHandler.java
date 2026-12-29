@@ -22,6 +22,7 @@ import org.drools.journal.api.RetractRecord;
 import org.drools.journal.api.RuleMatchDeleteRecord;
 import org.drools.journal.api.RuleMatchRecord;
 import org.drools.journal.api.SafepointRecord;
+import org.drools.journal.api.UpdateRecord;
 
 public final class ChronicleDataRecordHandler implements ChronicleDataWriteOps {
 
@@ -48,6 +49,11 @@ public final class ChronicleDataRecordHandler implements ChronicleDataWriteOps {
     @Override
     public void retract(final long factHandleId) {
         pending = new RetractRecord(factHandleId);
+    }
+
+    @Override
+    public void update(final long factHandleId, final byte[] payload) {
+        pending = new UpdateRecord(factHandleId, PayloadCodec.decode(payload));
     }
 
     @Override

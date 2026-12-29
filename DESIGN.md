@@ -35,7 +35,8 @@ Dependency chain: `core` → `api`; `chronicle` → `core`; `aeron` → `core`;
 
 ```
 JournalRecord (sealed interface)
-├── InsertRecord            — fact insert (logical or non-logical); payload is EmbeddedPayload | ExternalRef
+├── InsertRecord            — fact birth (logical or non-logical); payload is EmbeddedPayload | ExternalRef
+├── UpdateRecord            — full new state of a live fact (update() with no staged modify lambda); never a birth
 ├── RetractRecord           — fact retracted by factHandleId
 ├── ModifyRecord            — targeted property update via lambdaClassRef + params (compiler rewrite)
 ├── RuleMatchRecord         — rule activation fired; carries a journal-wide auto-incrementing id, packageName + ruleName, and the logical facts the firing justifies (justifiedFactHandleIds)
@@ -144,7 +145,7 @@ so Rete re-propagation has no journal side-effects; the restore hands it, via
 `resumeAfterRestore(restoredMatchIds, lastRuleMatchId)`, the re-formed already-fired
 matches with their journal ids, and the highest journaled match id so new ids never collide
 with restored ones. Handles `objectInserted` → `InsertRecord`,
-`objectDeleted` → `RetractRecord`, `objectUpdated` → full `InsertRecord` snapshot.
+`objectDeleted` → `RetractRecord`, `objectUpdated` → `UpdateRecord` with the full new state, or `ModifyRecord` when a modify is staged.
 An insert is journaled as logical only when its fact handle carries a `JUSTIFIED`
 `EqualityKey` (set by the TMS for `insertLogical`); a plain `insert()` from a consequence
 is a stated fact. `currentActivationId` (set/cleared around each rule firing) names the
@@ -201,7 +202,7 @@ The precompiler parses the DRL via `DrlParser` (rule envelope) and `MvelParser`
 
 The `JournallingRuntimeEventListener` is set as a DRL global (`journal`).
 `stageModify()` stages the lambda ref + params; `objectUpdated()` consumes
-the staged data and writes a `ModifyRecord` instead of a full `InsertRecord`.
+the staged data and writes a `ModifyRecord` instead of a full `UpdateRecord`.
 
 On restore, `RestoreEngine` looks up the lambda via `ModifyLambdaRegistry` and
 applies it to the surviving fact. Crash recovery: rerun the precompiler on the
@@ -256,7 +257,7 @@ Sequential single-pass scan — no random access, no separate index file:
 | Phase | Action |
 |-------|--------|
 | 0 | Scan for `CompactionPrepareRecord` / `CompactionCommitRecord`; build page-state map: PREPARE-only → use original pages; PREPARE+COMMIT → use merged page |
-| 1 | Sequential scan with safepoint buffering: records accumulated in a pending buffer, flushed only on `SafepointRecord`; trailing records after the last safepoint are discarded. Applies `InsertRecord`, `RetractRecord`, `ModifyRecord` (registry lookup; throws `JournalSchemaEvolutionException` on unresolved `lambdaClassRef`; lambda application deferred to Phase 5), `RuleMatchRecord` (builds `firedMatches` indexed by ID), `RuleMatchDeleteRecord` (drops the match from `firedMatches` and the TMS links it justified), `SafepointRecord`; tracks the highest match id seen |
+| 1 | Sequential scan with safepoint buffering: records accumulated in a pending buffer, flushed only on `SafepointRecord`; trailing records after the last safepoint are discarded. Applies `InsertRecord`, `UpdateRecord` (replaces the state of a live fact; an update of a fact not alive is tolerated until compaction follows the lifecycle rule, #84), `RetractRecord`, `ModifyRecord` (registry lookup; throws `JournalSchemaEvolutionException` on unresolved `lambdaClassRef`; lambda application deferred to Phase 5), `RuleMatchRecord` (builds `firedMatches` indexed by ID), `RuleMatchDeleteRecord` (drops the match from `firedMatches` and the TMS links it justified), `SafepointRecord`; tracks the highest match id seen |
 | 1.5 | Bulk Rete re-propagation of the surviving non-logical facts; builds `Map<Long, FactHandle> oldToNew` and a `ReplayFilter` from the fired matches translated to the new handle IDs (a match naming a fact not yet restored is left out) |
 | 2 | Regeneration rounds: `fireAllRules(replayFilter)` re-forms the matches and rejects the already-fired ones — a rejected match is consumed like a fired one — caching their `Match` objects; then TMS wiring restores every recorded justification (the logical insert's justifier and each match's `justifiedFactHandleIds`) whose match has re-formed, via `TruthMaintenanceSystem.insertPositive()` (establishes JUSTIFIED `EqualityKey`; the same live match is wired once per fact). A logical fact wired for the first time enters `oldToNew`; if any did, the filter is retargeted and another round runs, so matches standing on logical facts (rule chaining) are rejected too |
 | 3 | The rejected matches and their journal ids, and the highest journaled match id, are handed to `JournallingRuntimeEventListener.resumeAfterRestore`. The `ReplayFilter` is **not** kept installed: it would suppress legitimate re-fires of the same tuple |

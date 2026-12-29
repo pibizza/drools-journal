@@ -66,6 +66,15 @@ public interface JournalStorage extends AutoCloseable {
     long retract(long factHandleId);
 
     /**
+     * Records the full new state of a fact that is already in the session.
+     *
+     * @param factHandleId ID of the fact handle
+     * @param payload      serialized new state of the fact
+     * @return position assigned to this record
+     */
+    long update(long factHandleId, Payload payload);
+
+    /**
      * Records a delta-style modification of a fact.
      *
      * @param factHandleId   ID of the fact handle

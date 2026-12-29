@@ -34,6 +34,7 @@ import org.drools.journal.api.RetractRecord;
 import org.drools.journal.api.RuleMatchDeleteRecord;
 import org.drools.journal.api.RuleMatchRecord;
 import org.drools.journal.api.SafepointRecord;
+import org.drools.journal.api.UpdateRecord;
 
 /**
  * Non-durable, in-process {@link JournalStorage} for use in tests. Thread-safe.
@@ -86,6 +87,12 @@ public class InMemoryJournalStorage implements JournalStorage {
     public synchronized long retract(final long factHandleId) {
         checkOpen();
         return append(new RetractRecord(factHandleId));
+    }
+
+    @Override
+    public synchronized long update(final long factHandleId, final Payload payload) {
+        checkOpen();
+        return append(new UpdateRecord(factHandleId, payload));
     }
 
     @Override

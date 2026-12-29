@@ -213,19 +213,27 @@ unit. As defence in depth, restore keeps treating an id it never saw as dead.
 
 ## 7. Work split
 
-1. **Explicit lifecycle records** (first).
-   - `UPDATE` for `session.update`.
-   - `MATCH-UPDATE` for an explicit delete of a logical fact.
-   - Restore support for both.
-   - Golden tests for each journal shape in §3.
-   - ADR for the principle in §1.
-   - Settle the open questions in §8 that touch records.
-2. **Lifecycle-based compaction** (after 1).
-   - Rewrite `compact` to the §4 rule.
-   - Tests E1–E8, starting from E2, which is red today: `compact_retractInTheRunOfFactOutsideIt_factStaysRetracted`.
+Split by unit, not by layer (re-cut 2026-12-29). The old compaction silently drops
+`UPDATE` and leaves orphan state changes behind (E3), so shipping the records without
+the compaction would need throwaway transitional code. Each issue closes one unit across
+journal, restore and compaction.
+
+1. **Fact lifecycle — #84** (first).
+   - `UPDATE` for `session.update`: listener, restore, Chronicle serialization.
+   - Verify I3 first; if fact ids can collide after a restore, fix it here.
+   - Rewrite `compact` to the §4 rule for facts; matches keep today's handling.
+   - Tests E1–E6 and E8 for facts, starting from E2, which is red today:
+     `compact_retractInTheRunOfFactOutsideIt_factStaysRetracted`.
    - Update the existing tests that encode early dropping (E3).
-   - Verify I3 first; if fact ids can collide after a restore, fix that before or within
-     this issue.
+   - Restore fails fast on an `UPDATE` / `MODIFY` of a fact that is not alive (E8 makes
+     orphans impossible).
+   - ADR for the principle in §1.
+   - Settle the open questions in §8 that touch facts.
+2. **Match lifecycle — #85** (after 1).
+   - `MATCH-UPDATE` for an explicit delete of a logical fact: listener, restore,
+     Chronicle serialization.
+   - Extend the §4 rule to matches; tests E5, E6 (match side), E7.
+   - Settle the re-fire question in §8.
 
 ---
 

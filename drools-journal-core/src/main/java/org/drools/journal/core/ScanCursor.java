@@ -17,6 +17,7 @@ import org.drools.journal.api.RetractRecord;
 import org.drools.journal.api.RuleMatchDeleteRecord;
 import org.drools.journal.api.RuleMatchRecord;
 import org.drools.journal.api.SafepointRecord;
+import org.drools.journal.api.UpdateRecord;
 import org.drools.journal.core.RestoreEngine.PendingTmsLink;
 import org.drools.journal.core.RestoreEngine.ScanResult;
 
@@ -47,6 +48,11 @@ public class ScanCursor {
             if (insert.logical()) {
                 addTmsLink(new PendingTmsLink(insert.factHandleId(), insert.justifyingRuleMatchId()));
             }
+        } else if (record instanceof UpdateRecord update) {
+            // A state change, never a birth. An update of a fact not alive is tolerated only while
+            // compaction still drops inserts early and leaves orphan updates behind (spec E3);
+            // it becomes an error once compaction follows the lifecycle rule (#84).
+            survivingFacts.computeIfPresent(update.factHandleId(), (id, old) -> strategy.load(update.payload()));
         } else if (record instanceof RetractRecord retract) {
             survivingFacts.remove(retract.factHandleId());
             pendingTmsLinks.removeIf(link -> link.factHandleId() == retract.factHandleId());

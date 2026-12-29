@@ -25,6 +25,7 @@ import org.drools.journal.api.JournalRecord;
 import org.drools.journal.api.JournalScanner;
 import org.drools.journal.api.RuleMatchDeleteRecord;
 import org.drools.journal.api.SafepointRecord;
+import org.drools.journal.api.UpdateRecord;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -196,6 +197,50 @@ class ChronicleJournalStorageTest {
                 assertThat(scanner.currentPageId()).isEqualTo("m-1");
                 assertThat(((InsertRecord) scanner.next()).factHandleId()).isEqualTo(1L);
                 assertThat(scanner.next()).isEqualTo(new RuleMatchDeleteRecord(5L));
+                assertThat(scanner.hasNext()).isFalse();
+            }
+        }
+    }
+
+    @Test
+    void update_thenScan_returnsUpdateRecordWithPayload() {
+        String path = tempDir.resolve("journal").toString();
+        try (ChronicleJournalStorage storage = ChronicleJournalStorage.atPath(path)) {
+            storage.insert(1L, new EmbeddedPayload(new byte[]{10}));
+            storage.update(1L, new EmbeddedPayload(new byte[]{20}));
+            storage.safepoint();
+
+            List<JournalRecord> records = scanAll(storage);
+            assertThat(records).hasSize(3);
+            UpdateRecord update = (UpdateRecord) records.get(1);
+            assertThat(update.factHandleId()).isEqualTo(1L);
+            assertThat(((EmbeddedPayload) update.payload()).bytes()).containsExactly(20);
+        }
+    }
+
+    @Test
+    void compaction_mergedPageCarriesUpdateRecord() {
+        String path = tempDir.resolve("journal").toString();
+        try (ChronicleJournalStorage storage = ChronicleJournalStorage.atPath(path)) {
+            storage.insert(1L, new EmbeddedPayload(new byte[]{10}));
+            storage.safepoint();
+            storage.update(1L, new EmbeddedPayload(new byte[]{20}));
+            storage.safepoint();
+
+            List<JournalRecord> mergedRecords = List.of(
+                    new InsertRecord(1L, false, -1L, new EmbeddedPayload(new byte[]{10})),
+                    new UpdateRecord(1L, new EmbeddedPayload(new byte[]{20}))
+            );
+            storage.compactionPrepare("m-1", new String[]{"0", "1"});
+            storage.writeMergedPage("m-1", mergedRecords);
+            storage.compactionCommit("m-1", new String[]{"0", "1"});
+
+            try (JournalScanner scanner = storage.scan(0)) {
+                assertThat(scanner.currentPageId()).isEqualTo("m-1");
+                assertThat(((InsertRecord) scanner.next()).factHandleId()).isEqualTo(1L);
+                UpdateRecord update = (UpdateRecord) scanner.next();
+                assertThat(update.factHandleId()).isEqualTo(1L);
+                assertThat(((EmbeddedPayload) update.payload()).bytes()).containsExactly(20);
                 assertThat(scanner.hasNext()).isFalse();
             }
         }
