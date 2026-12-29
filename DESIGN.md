@@ -142,9 +142,9 @@ events feed `JournallingRuntimeEventListener` via the `RuleRuntimeEventListener`
 Implements `RuleRuntimeEventListener`, `AgendaEventListener` and (kie-internal)
 `RuleEventListener`. Created before a restore but attached to the session only after it,
 so Rete re-propagation has no journal side-effects; the restore hands it, via
-`resumeAfterRestore(restoredMatchIds, lastRuleMatchId)`, the re-formed already-fired
-matches with their journal ids, and the highest journaled match id so new ids never collide
-with restored ones. Handles `objectInserted` → `InsertRecord`,
+`resumeAfterRestore(restoredFactIds, lastFactId, restoredMatchIds, lastRuleMatchId)`, the
+restored facts and the re-formed already-fired matches with their journal ids, and the
+highest journaled fact and match ids so new ids never collide with restored ones. Handles `objectInserted` → `InsertRecord`,
 `objectDeleted` → `RetractRecord`, `objectUpdated` → `UpdateRecord` with the full new state, or `ModifyRecord` when a modify is staged.
 An insert is journaled as logical only when its fact handle carries a `JUSTIFIED`
 `EqualityKey` (set by the TMS for `insertLogical`); a plain `insert()` from a consequence
@@ -152,6 +152,15 @@ is a stated fact. `currentActivationId` (set/cleared around each rule firing) na
 justifying match of a logical insert. `afterMatchFired` also records, from the match's TMS
 logical dependencies, every logical fact the firing justifies — including a further
 justification of an existing logical fact, which emits no `objectInserted`.
+
+Fact ids: the journal owns them (invariant I3: one id, one fact, across restarts). Drools
+fact handle ids are session-local — a restore re-inserts the surviving facts with fresh
+handles — so they are never journaled. The listener maps each live fact's handle id to its
+journal id, assigns new ids from its own counter, and translates every fact it journals
+(insert, update, modify, retract, a match's `facts` and `justifies`). After a restore the
+map is rebuilt from the restore's journal-id → new-handle map; it is never persisted. A fact
+deleted by the consequence now running leaves the map only after `afterMatchFired`, which
+still names it. A handle with no journal id is an error (`IllegalStateException`).
 
 Match lifecycle: the listener maps each live fired `Match` (by identity) to the journal id
 of its latest firing. Drools keeps the same `Match` object when a tuple fires again (a
@@ -257,13 +266,13 @@ Sequential single-pass scan — no random access, no separate index file:
 | Phase | Action |
 |-------|--------|
 | 0 | Scan for `CompactionPrepareRecord` / `CompactionCommitRecord`; build page-state map: PREPARE-only → use original pages; PREPARE+COMMIT → use merged page |
-| 1 | Sequential scan with safepoint buffering: records accumulated in a pending buffer, flushed only on `SafepointRecord`; trailing records after the last safepoint are discarded. Applies `InsertRecord`, `UpdateRecord` (replaces the state of a live fact; an update of a fact not alive is tolerated until compaction follows the lifecycle rule, #84), `RetractRecord`, `ModifyRecord` (registry lookup; throws `JournalSchemaEvolutionException` on unresolved `lambdaClassRef`; lambda application deferred to Phase 5), `RuleMatchRecord` (builds `firedMatches` indexed by ID), `RuleMatchDeleteRecord` (drops the match from `firedMatches` and the TMS links it justified), `SafepointRecord`; tracks the highest match id seen |
+| 1 | Sequential scan with safepoint buffering: records accumulated in a pending buffer, flushed only on `SafepointRecord`; trailing records after the last safepoint are discarded. Applies `InsertRecord`, `UpdateRecord` (replaces the state of a live fact; an update of a fact not alive is tolerated until compaction follows the lifecycle rule, #84), `RetractRecord`, `ModifyRecord` (registry lookup; throws `JournalSchemaEvolutionException` on unresolved `lambdaClassRef`; lambda application deferred to Phase 5), `RuleMatchRecord` (builds `firedMatches` indexed by ID), `RuleMatchDeleteRecord` (drops the match from `firedMatches` and the TMS links it justified), `SafepointRecord`; tracks the highest match id and the highest fact id seen (any record naming a fact, alive or dead) |
 | 1.5 | Bulk Rete re-propagation of the surviving non-logical facts; builds `Map<Long, FactHandle> oldToNew` and a `ReplayFilter` from the fired matches translated to the new handle IDs (a match naming a fact not yet restored is left out) |
 | 2 | Regeneration rounds: `fireAllRules(replayFilter)` re-forms the matches and rejects the already-fired ones — a rejected match is consumed like a fired one — caching their `Match` objects; then TMS wiring restores every recorded justification (the logical insert's justifier and each match's `justifiedFactHandleIds`) whose match has re-formed, via `TruthMaintenanceSystem.insertPositive()` (establishes JUSTIFIED `EqualityKey`; the same live match is wired once per fact). A logical fact wired for the first time enters `oldToNew`; if any did, the filter is retargeted and another round runs, so matches standing on logical facts (rule chaining) are rejected too |
-| 3 | The rejected matches and their journal ids, and the highest journaled match id, are handed to `JournallingRuntimeEventListener.resumeAfterRestore`. The `ReplayFilter` is **not** kept installed: it would suppress legitimate re-fires of the same tuple |
+| 3 | The restored facts (new handle id → journal id), the rejected matches and their journal ids, and the highest journaled fact and match ids, are handed to `JournallingRuntimeEventListener.resumeAfterRestore`. The `ReplayFilter` is **not** kept installed: it would suppress legitimate re-fires of the same tuple |
 
 `RestoreEngine` is a pure data collector: `scan()` returns `ScanResult(survivingFacts,
-firedMatches, pendingTmsLinks, firedMatchesById, lastRuleMatchId)`. All orchestration lives
+firedMatches, pendingTmsLinks, firedMatchesById, lastRuleMatchId, lastFactId)`. All orchestration lives
 in `JournalledRuntimeComponentFactory.restore()`, decomposed into
 `insertNonLogicalFacts()`, `translate()`, `regenerateMatchObjects()`, `wireTms()`.
 

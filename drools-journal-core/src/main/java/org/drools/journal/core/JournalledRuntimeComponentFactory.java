@@ -161,7 +161,16 @@ public class JournalledRuntimeComponentFactory extends RuntimeComponentFactoryIm
             }
             replayFilter.retarget(translate(scanResult.firedMatches(), oldToNew));
         }
-        listener.resumeAfterRestore(replayFilter.rejectedMatchIds(), scanResult.lastRuleMatchId());
+        listener.resumeAfterRestore(journalIdsByHandle(oldToNew), scanResult.lastFactId(),
+                replayFilter.rejectedMatchIds(), scanResult.lastRuleMatchId());
+    }
+
+    // The restored facts, stated and logical, keyed the way the journalling listener sees them:
+    // the new session's fact handle id, mapped back to the fact's journal id.
+    private static Map<Long, Long> journalIdsByHandle(final Map<Long, FactHandle> oldToNew) {
+        Map<Long, Long> journalIds = new HashMap<>();
+        oldToNew.forEach((journalId, handle) -> journalIds.put(handle.getId(), journalId));
+        return journalIds;
     }
 
     // we extract the existing records from the journal

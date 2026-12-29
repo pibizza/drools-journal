@@ -367,6 +367,38 @@ class JournalledKieSessionTest {
                 """);
     }
 
+    // The consequence deletes the fact its own match stands on: the match is journaled after the
+    // consequence, and must still name the deleted fact by its journal id. Drools reports the
+    // match's deletion after afterMatchFired, so its MATCH-DELETE follows.
+    @Test
+    void fireAllRules_consequenceDeletesItsOwnFact_journalsMatchNamingTheFact() {
+        String drl = """
+                package org.drools.journal.test
+                import org.drools.journal.test.Person
+                rule "Adult"
+                when
+                    $p: Person(age >= 18)
+                then
+                    delete($p);
+                end
+                """;
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+
+        try (KieSession session = new KieHelper().addContent(drl, ResourceType.DRL)
+                .build().newKieSession(null, journalEnv(storage))) {
+            session.insert(new Person("A", 20));
+            session.fireAllRules();
+        }
+
+        assertThat(storage).hasToString("""
+                INSERT  id=1  Person(A:20)
+                RETRACT  id=1
+                MATCH  id=1  pkg=org.drools.journal.test  rule=Adult  facts=[1]
+                MATCH-DELETE  id=1
+                SAFEPOINT  seq=0
+                """);
+    }
+
     @Test
     void retractAndFire_factOfFiredMatch_journalsMatchDelete() {
         InMemoryJournalStorage storage = new InMemoryJournalStorage();

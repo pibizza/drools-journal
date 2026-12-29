@@ -15,12 +15,12 @@
  */
 package org.drools.journal.core;
 
+import java.util.Map;
+
 import org.drools.core.common.DefaultFactHandle;
 import org.drools.core.common.EqualityKey;
 import org.drools.core.common.InternalFactHandle;
 import org.drools.journal.api.InsertRecord;
-import org.drools.journal.api.ModifyRecord;
-import org.drools.journal.api.RetractRecord;
 import org.junit.jupiter.api.Test;
 import org.kie.api.definition.rule.Rule;
 import org.kie.api.event.rule.ObjectDeletedEvent;
@@ -30,6 +30,7 @@ import org.kie.api.runtime.KieRuntime;
 import org.kie.api.runtime.rule.FactHandle;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JournallingRuntimeEventListenerTest {
 
@@ -42,11 +43,10 @@ class JournallingRuntimeEventListenerTest {
         DefaultFactHandle handle = new DefaultFactHandle(42L, "hello");
         listener.objectInserted(insertedEvent(handle, "hello"));
 
-        assertThat(storage.size()).isEqualTo(1);
-        InsertRecord record = (InsertRecord) storage.currentPage().records.get(0);
-        assertThat(record.factHandleId()).isEqualTo(42L);
-        assertThat(record.logical()).isFalse();
-        assertThat(record.justifyingRuleMatchId()).isEqualTo(-1L);
+        // The journal assigns its own fact id; the handle id 42 is not journaled.
+        assertThat(storage).hasToString("""
+                INSERT  id=1  String(hello)
+                """);
     }
 
     @Test
@@ -56,11 +56,43 @@ class JournallingRuntimeEventListenerTest {
                 storage, new EmbedStrategy());
 
         DefaultFactHandle handle = new DefaultFactHandle(42L, "hello");
+        listener.objectInserted(insertedEvent(handle, "hello"));
         listener.objectDeleted(deletedEvent(handle, "hello"));
 
-        assertThat(storage.size()).isEqualTo(1);
-        RetractRecord record = (RetractRecord) storage.currentPage().records.get(0);
-        assertThat(record.factHandleId()).isEqualTo(42L);
+        assertThat(storage).hasToString("""
+                INSERT  id=1  String(hello)
+                RETRACT  id=1
+                """);
+    }
+
+    @Test
+    void objectDeleted_handleNeverInserted_throws() {
+        JournallingRuntimeEventListener listener = new JournallingRuntimeEventListener(
+                new InMemoryJournalStorage(), new EmbedStrategy());
+
+        DefaultFactHandle handle = new DefaultFactHandle(42L, "hello");
+
+        assertThatThrownBy(() -> listener.objectDeleted(deletedEvent(handle, "hello")))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void factEvents_afterRestore_useRestoredJournalIdsAndContinueAfterTheLastOne() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        JournallingRuntimeEventListener listener = new JournallingRuntimeEventListener(
+                storage, new EmbedStrategy());
+        // The restore re-inserted journal fact 2 under handle 1; the journal's highest fact id is 3.
+        listener.resumeAfterRestore(Map.of(1L, 2L), 3L, Map.of(), 0L);
+
+        DefaultFactHandle restored = new DefaultFactHandle(1L, "restored");
+        DefaultFactHandle fresh = new DefaultFactHandle(2L, "fresh");
+        listener.objectInserted(insertedEvent(fresh, "fresh"));
+        listener.objectDeleted(deletedEvent(restored, "restored"));
+
+        assertThat(storage).hasToString("""
+                INSERT  id=4  String(fresh)
+                RETRACT  id=2
+                """);
     }
 
     @Test
@@ -107,15 +139,15 @@ class JournallingRuntimeEventListenerTest {
         JournallingRuntimeEventListener listener = new JournallingRuntimeEventListener(
                 storage, new EmbedStrategy());
 
+        DefaultFactHandle handle = new DefaultFactHandle(42L, "old");
+        listener.objectInserted(insertedEvent(handle, "old"));
         listener.stageModify("Rule_Test_modify_0", new Object[]{ 30, "Bob" });
-
-        DefaultFactHandle handle = new DefaultFactHandle(42L, "updated");
         listener.objectUpdated(updatedEvent(handle, "updated", "old"));
 
-        assertThat(storage.size()).isEqualTo(1);
-        ModifyRecord record = (ModifyRecord) storage.currentPage().records.get(0);
-        assertThat(record.factHandleId()).isEqualTo(42L);
-        assertThat(record.lambdaClassRef()).isEqualTo("Rule_Test_modify_0");
+        assertThat(storage).hasToString("""
+                INSERT  id=1  String(old)
+                MODIFY  id=1  lambda=Rule_Test_modify_0
+                """);
     }
 
     @Test
@@ -124,11 +156,13 @@ class JournallingRuntimeEventListenerTest {
         JournallingRuntimeEventListener listener = new JournallingRuntimeEventListener(
                 storage, new EmbedStrategy());
 
-        DefaultFactHandle handle = new DefaultFactHandle(42L, "updated");
+        DefaultFactHandle handle = new DefaultFactHandle(42L, "old");
+        listener.objectInserted(insertedEvent(handle, "old"));
         listener.objectUpdated(updatedEvent(handle, "updated", "old"));
 
         assertThat(storage).hasToString("""
-                UPDATE  id=42  String(updated)
+                INSERT  id=1  String(old)
+                UPDATE  id=1  String(updated)
                 """);
     }
 

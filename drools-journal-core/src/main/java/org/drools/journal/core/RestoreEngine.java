@@ -34,11 +34,13 @@ public class RestoreEngine {
 
     // lastRuleMatchId is the highest match id the journal holds (fired or deleted): match ids
     // journaled after the restart continue from it, so they never collide with restored ones.
+    // lastFactId is the same for fact ids (alive or dead).
     public record ScanResult(Map<Long, Object> survivingFacts,
                       List<RuleMatchRecord> firedMatches,
                       List<PendingTmsLink> pendingTmsLinks,
                       Map<Long, RuleMatchRecord> firedMatchesById,
-                      long lastRuleMatchId) {}
+                      long lastRuleMatchId,
+                      long lastFactId) {}
     
     private final JournalStorage journal;
     private final ModifyLambdaRegistry lambdaRegistry;

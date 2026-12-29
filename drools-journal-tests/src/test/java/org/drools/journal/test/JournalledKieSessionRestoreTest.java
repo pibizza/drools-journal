@@ -420,6 +420,39 @@ class JournalledKieSessionRestoreTest {
         }
     }
 
+    // Invariant I3: one id, one fact across restarts. The survivor B sits behind a retracted
+    // fact, so a restore that hands it a fresh handle id may give it A's old id.
+    @Test
+    void retractAfterRestore_survivorBehindRetractedFact_staysRetractedOnNextRestore() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        KieBase kbase = new KieHelper().addContent(PLAIN_ADULT_RULE, ResourceType.DRL).build();
+
+        try (KieSession session1 = kbase.newKieSession(null, journalEnv(storage))) {
+            FactHandle a = session1.insert(new Person("A", 10));
+            session1.insert(new Person("B", 10));
+            session1.delete(a);
+            session1.fireAllRules();
+        }
+
+        try (KieSession session2 = kbase.newKieSession(null, journalEnv(storage))) {
+            Person b = onlyPerson(session2);
+            session2.delete(session2.getFactHandle(b));
+            session2.fireAllRules();
+        }
+
+        assertThat(storage).hasToString("""
+                INSERT  id=1  Person(A:10)
+                INSERT  id=2  Person(B:10)
+                RETRACT  id=1
+                SAFEPOINT  seq=0
+                RETRACT  id=2
+                SAFEPOINT  seq=1
+                """);
+        try (KieSession session3 = kbase.newKieSession(null, journalEnv(storage))) {
+            assertThat(session3.getObjects(o -> o instanceof Person)).isEmpty();
+        }
+    }
+
     @Test
     void endToEnd_restoreThenModifyKeepingMatch_ruleFiresAgainAndSupersedesRestoredMatch() {
         InMemoryJournalStorage storage = new InMemoryJournalStorage();

@@ -16,6 +16,7 @@
 package org.drools.journal.core;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -55,8 +56,17 @@ public class JournallingRuntimeEventListener
     // the match is deleted, so object identity is the key. A match leaves the map when the
     // engine deletes it.
     private final Map<Match, Long> firedMatchIds = new IdentityHashMap<>();
+    // Journal id of every live fact, keyed by its Drools fact handle id. The journal owns fact ids:
+    // a restore re-inserts the surviving facts with fresh handles, so a handle id means nothing
+    // across sessions, while a journal id names one fact for the whole journal. A fact leaves the
+    // map when it is deleted.
+    private final Map<Long, Long> journalFactIds = new HashMap<>();
+    // Facts deleted by the consequence now running: the firing match may stand on them, and
+    // afterMatchFired still has to name them, so they leave journalFactIds only after it.
+    private final List<Long> deletedDuringFiring = new ArrayList<>();
     private long currentActivationId = -1L;
     private long nextActivationId = 0L;
+    private long nextFactId = 0L;
     private String pendingLambdaClassRef;
     private Object[] pendingParams;
 
@@ -65,12 +75,27 @@ public class JournallingRuntimeEventListener
         this.strategy = strategy;
     }
 
-    // Called once after a restore, before the listener is attached: the matches re-formed by the
-    // restore keep their journal id (their deletion or re-firing must name it), and new match ids
-    // continue after the highest one in the journal.
-    void resumeAfterRestore(final Map<Match, Long> restoredMatchIds, final long lastRuleMatchId) {
+    // Called once after a restore, before the listener is attached: the restored facts and the
+    // matches re-formed by the restore keep their journal id (every later record about them must
+    // name it), and new fact and match ids continue after the highest ones in the journal.
+    void resumeAfterRestore(final Map<Long, Long> restoredFactIds, final long lastFactId,
+                            final Map<Match, Long> restoredMatchIds, final long lastRuleMatchId) {
+        journalFactIds.putAll(restoredFactIds);
+        nextFactId = lastFactId;
         firedMatchIds.putAll(restoredMatchIds);
         nextActivationId = lastRuleMatchId;
+    }
+
+    private long journalFactId(final InternalFactHandle handle) {
+        return journalFactId(handle.getId());
+    }
+
+    private long journalFactId(final long handleId) {
+        Long id = journalFactIds.get(handleId);
+        if (id == null) {
+            throw new IllegalStateException("No journal id for fact handle " + handleId);
+        }
+        return id;
     }
 
     // --- RuleRuntimeEventListener ---
@@ -82,10 +107,12 @@ public class JournallingRuntimeEventListener
     @Override
     public void objectInserted(final ObjectInsertedEvent event) {
         InternalFactHandle handle = (InternalFactHandle) event.getFactHandle();
+        long factId = ++nextFactId;
+        journalFactIds.put(handle.getId(), factId);
         if (isJustified(handle) && currentActivationId >= 0) {
-            journal.insertLogical(handle.getId(), strategy.store(event.getObject(), handle), currentActivationId);
+            journal.insertLogical(factId, strategy.store(event.getObject(), handle), currentActivationId);
         } else {
-            journal.insert(handle.getId(), strategy.store(event.getObject(), handle));
+            journal.insert(factId, strategy.store(event.getObject(), handle));
         }
     }
 
@@ -103,18 +130,23 @@ public class JournallingRuntimeEventListener
     public void objectUpdated(final ObjectUpdatedEvent event) {
         InternalFactHandle handle = (InternalFactHandle) event.getFactHandle();
         if (pendingLambdaClassRef != null) {
-            journal.modify(handle.getId(), pendingLambdaClassRef, JavaSerializer.serialize(pendingParams));
+            journal.modify(journalFactId(handle), pendingLambdaClassRef, JavaSerializer.serialize(pendingParams));
             pendingLambdaClassRef = null;
             pendingParams = null;
         } else {
-            journal.update(handle.getId(), strategy.store(event.getObject(), handle));
+            journal.update(journalFactId(handle), strategy.store(event.getObject(), handle));
         }
     }
 
     @Override
     public void objectDeleted(final ObjectDeletedEvent event) {
         InternalFactHandle handle = (InternalFactHandle) event.getFactHandle();
-        journal.retract(handle.getId());
+        journal.retract(journalFactId(handle));
+        if (currentActivationId >= 0) {
+            deletedDuringFiring.add(handle.getId());
+        } else {
+            journalFactIds.remove(handle.getId());
+        }
     }
 
     // --- AgendaEventListener ---
@@ -132,7 +164,7 @@ public class JournallingRuntimeEventListener
     public void afterMatchFired(final AfterMatchFiredEvent event) {
         Match match = event.getMatch();
         long[] ids = match.getFactHandles().stream()
-                .mapToLong(h -> ((InternalFactHandle) h).getId())
+                .mapToLong(h -> journalFactId((InternalFactHandle) h))
                 .toArray();
         try {
             Long previous = firedMatchIds.put(match, currentActivationId);
@@ -145,6 +177,8 @@ public class JournallingRuntimeEventListener
                     justifiedFactHandleIds(match));
         } finally {
             currentActivationId = -1L;
+            deletedDuringFiring.forEach(journalFactIds::remove);
+            deletedDuringFiring.clear();
         }
     }
 
@@ -153,7 +187,7 @@ public class JournallingRuntimeEventListener
     // facts this firing justifies — including those that only gained a further justification and
     // therefore produced no objectInserted event.
     @SuppressWarnings({"rawtypes", "unchecked"})
-    private static long[] justifiedFactHandleIds(final Match match) {
+    private long[] justifiedFactHandleIds(final Match match) {
         if (!(match instanceof TruthMaintenanceSystemInternalMatch tmsMatch)
                 || tmsMatch.getLogicalDependencies() == null) {
             return NO_IDS;
@@ -161,7 +195,7 @@ public class JournallingRuntimeEventListener
         List<Long> ids = new ArrayList<>();
         for (LogicalDependency dep = (LogicalDependency) tmsMatch.getLogicalDependencies().getFirst();
              dep != null; dep = (LogicalDependency) dep.getNext()) {
-            ids.add(((BeliefSet) dep.getJustified()).getFactHandle().getId());
+            ids.add(journalFactId(((BeliefSet) dep.getJustified()).getFactHandle()));
         }
         return ids.stream().mapToLong(Long::longValue).toArray();
     }

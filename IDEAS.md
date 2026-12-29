@@ -30,7 +30,7 @@ The retract bug is verified (spec example E2).
 ## 2026-12-23 — Fact handle ids after a restore may not match the journaled ones
 
 **Priority:** high
-**Status:** active
+**Status:** done
 
 `restore()` re-inserts the surviving facts with fresh handles (hence `oldToNew`),
 and from then on the journal records the *new* ids. When they differ from the old
@@ -43,7 +43,9 @@ a surviving one, then a retract/update after the restart.
 **Context:** #65, while seeding the match-id counter from the journal after a
 restore; noticed that the tests only pass because their fact ids happen to coincide.
 
-**Promoted to:** #85 — verify first (invariant I3 of the lifecycle compaction design).
+**Promoted to:** #84 — verified 2026-12-30 (a retract after the restart was journaled with
+the dead fact's id, and the survivor came back on the next restore). Fixed in #84: the journal
+owns fact ids and the listener translates Drools handle ids, as for match ids.
 
 ## 2026-12-23 — Matches accepted during restore regeneration fire unjournaled
 
