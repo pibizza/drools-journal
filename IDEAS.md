@@ -311,6 +311,22 @@ Hard-won implementation lessons specific to this project.
 
 ---
 
+## 2026-12-30 — A consequence that deletes its own match's fact
+
+When a rule's consequence deletes a fact its own match stands on (`delete($p)`), the
+events come in this order:
+
+1. `objectDeleted` for the fact → `RETRACT`;
+2. `afterMatchFired` for the firing match — `match.getFactHandles()` still lists the
+   deleted handle → `MATCH`;
+3. `onDeleteMatch` for that match → `MATCH-DELETE`.
+
+So the listener must still be able to name the deleted fact in step 2: it keeps the
+fact's handle id → journal id mapping until the end of `afterMatchFired` (#84). Pinned by
+`fireAllRules_consequenceDeletesItsOwnFact_journalsMatchNamingTheFact`.
+
+---
+
 ## 2026-12-28 — Order of events in a TMS retraction cascade
 
 Retracting a stated fact that a fired match stands on, where the match justifies
