@@ -311,6 +311,21 @@ Hard-won implementation lessons specific to this project.
 
 ---
 
+## 2026-12-31 — "No record of X survives" tests go blind when compaction carries a new type
+
+A compaction test that asserts a dead fact left nothing behind is only as strong as
+the record types it filters on. `compact_insertModifyRetractLifecycle_leavesNoRecordOfDeadFact`
+counted only `INSERT`/`MODIFY`: it passed while compaction never carried `RETRACT`, and
+stayed green once it did — blind to the new risk, an orphan `RETRACT`. When compaction
+starts carrying a record type, re-check every absence assertion: filter on all of a
+unit's records (`CompactionCorrectnessTest.recordsOfFact`), not the ones that used to flow.
+
+A guard test that is green from the start (like E1) proves nothing by itself. Check it
+with a throwaway mutation — e.g. make `isDead` keep every `RetractRecord` — and confirm
+exactly the expected tests go red before reverting (#84, `448f146`).
+
+---
+
 ## 2026-12-30 — A consequence that deletes its own match's fact
 
 When a rule's consequence deletes a fact its own match stands on (`delete($p)`), the
