@@ -20,13 +20,16 @@ import org.drools.journal.api.JournalRecord;
 import org.drools.journal.api.JournalScanner;
 import org.drools.journal.api.ModifyLambdaRegistry;
 import org.drools.journal.api.ModifyRecord;
+import org.drools.journal.api.RetractRecord;
 import org.drools.journal.api.RuleMatchDeleteRecord;
 import org.drools.journal.api.RuleMatchRecord;
+import org.drools.journal.api.UpdateRecord;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -68,17 +71,13 @@ class CompactionCorrectnessTest {
 
         CompactionCoordinator.onDemand(storage).compact(Set.of("0", "1"));
 
-        // Fact 1 (live) appears only in Pm. The scanner returns ONLY live pages
-        // Facts 2 is (retracted) never appears.
+        // Fact 1 (live) appears only in Pm. The scanner returns ONLY live pages.
+        // Facts 2, 3 and 4 lived and died in the run: no record of them survives.
         List<JournalRecord> records = drainAll(storage);
-        long insertCount1 = records.stream()
-                .filter(r -> r instanceof InsertRecord ir && ir.factHandleId() == 1L)
-                .count();
-        long insertCount2 = records.stream()
-                .filter(r -> r instanceof InsertRecord ir && ir.factHandleId() == 2L)
-                .count();
-        assertThat(insertCount1).isEqualTo(1);
-        assertThat(insertCount2).isEqualTo(0);
+        assertThat(recordsOfFact(records, 1L)).hasExactlyElementsOfTypes(InsertRecord.class);
+        assertThat(recordsOfFact(records, 2L)).isEmpty();
+        assertThat(recordsOfFact(records, 3L)).isEmpty();
+        assertThat(recordsOfFact(records, 4L)).isEmpty();
     }
 
     @Test
@@ -213,6 +212,123 @@ class CompactionCorrectnessTest {
     }
 
     @Test
+    void compact_retractInTheRunOfFactOutsideIt_factStaysRetracted() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        // Page "0" (not merged): fact 1 will be retracted, fact 2 stays live.
+        storage.insert(1L, "retracted later");
+        storage.insert(2L, "live");
+        storage.safepoint(0);
+        // Page "1": fact 1 retracted.
+        storage.retract(1L);
+        storage.safepoint(1);
+        // Page "2": unrelated dead fact.
+        storage.insert(3L, "dead");
+        storage.retract(3L);
+        storage.safepoint(2);
+
+        CompactionCoordinator.onDemand(storage).compact(Set.of("1", "2"));
+
+        // Fact 1's insert lives in page "0", outside the run: dropping its retract would bring
+        // the fact back to life on restore. Fact 3 is born and dies in the run: it goes.
+        List<JournalRecord> records = drainAll(storage);
+        assertThat(recordsOfFact(records, 1L)).hasExactlyElementsOfTypes(InsertRecord.class, RetractRecord.class);
+        assertThat(recordsOfFact(records, 3L)).isEmpty();
+        RestoreEngine.ScanResult result = new RestoreEngine(storage, new ModifyLambdaRegistry()).scan();
+        assertThat(result.survivingFacts()).containsOnlyKeys(2L);
+    }
+
+    @Test
+    void compact_birthAndDeathOfFactInTheRun_dropsEveryRecordOfIt() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        // Page "0": fact 1 born and updated; fact 2 stays live.
+        storage.insert(1L, "born");
+        storage.update(1L, new EmbedStrategy().store("updated", null));
+        storage.insert(2L, "live");
+        storage.safepoint(0);
+        // Page "1": fact 1 dies.
+        storage.retract(1L);
+        storage.safepoint(1);
+
+        CompactionCoordinator.onDemand(storage).compact(Set.of("0", "1"));
+
+        // Birth and death are both in the run: the whole lifecycle goes, the retract
+        // included. A carried RETRACT 1 would be an orphan pointing at nothing.
+        assertThat(recordsOfFact(drainAll(storage), 1L)).isEmpty();
+        RestoreEngine.ScanResult result = new RestoreEngine(storage, new ModifyLambdaRegistry()).scan();
+        assertThat(result.survivingFacts()).containsOnlyKeys(2L);
+    }
+
+    @Test
+    void compact_birthInTheRunOfFactRetractedAfterIt_carriesTheInsert() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        // Page "0": fact 1 born (will die after the run); fact 2 stays live.
+        storage.insert(1L, "retracted after the run");
+        storage.insert(2L, "live");
+        storage.safepoint(0);
+        // Page "1": unrelated live fact.
+        storage.insert(3L, "live");
+        storage.safepoint(1);
+        // Page "2" (not merged): fact 1 dies.
+        storage.retract(1L);
+        storage.safepoint(2);
+
+        CompactionCoordinator.onDemand(storage).compact(Set.of("0", "1"));
+
+        // Fact 1's death lies outside the run, so its lifecycle is not closed in the run:
+        // the insert must be carried. Dropping it would leave RETRACT 1 in page "2" as an
+        // orphan pointing at a birth that no longer exists.
+        assertThat(recordsOfFact(drainAll(storage), 1L))
+                .hasExactlyElementsOfTypes(InsertRecord.class, RetractRecord.class);
+        RestoreEngine.ScanResult result = new RestoreEngine(storage, new ModifyLambdaRegistry()).scan();
+        assertThat(result.survivingFacts()).containsOnlyKeys(2L, 3L);
+    }
+
+    @Test
+    void compact_updateAndRetractInTheRunOfFactBornOutsideIt_carriesBoth() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        // Page "0" (not merged): fact 1 born with its old value; fact 2 stays live.
+        storage.insert(1L, "A:20");
+        storage.insert(2L, "live");
+        storage.safepoint(0);
+        // Page "1": fact 1 updated.
+        storage.update(1L, new EmbedStrategy().store("A:15", null));
+        storage.safepoint(1);
+        // Page "2": fact 1 dies.
+        storage.retract(1L);
+        storage.safepoint(2);
+
+        CompactionCoordinator.onDemand(storage).compact(Set.of("1", "2"));
+
+        // The run holds fact 1's death but not its birth (an UPDATE is not a birth), so the
+        // lifecycle is not closed in the run: UPDATE and RETRACT are both carried. Dropping
+        // them would let INSERT 1 (A:20) in page "0" resurrect the fact with its old value.
+        assertThat(recordsOfFact(drainAll(storage), 1L))
+                .hasExactlyElementsOfTypes(InsertRecord.class, UpdateRecord.class, RetractRecord.class);
+        RestoreEngine.ScanResult result = new RestoreEngine(storage, new ModifyLambdaRegistry()).scan();
+        assertThat(result.survivingFacts()).containsOnlyKeys(2L);
+    }
+
+    @Test
+    void compact_liveFactWithUpdateInTheRun_carriesTheUpdate() {
+        InMemoryJournalStorage storage = new InMemoryJournalStorage();
+        // Page "0": fact 1 born.
+        storage.insert(1L, "original");
+        storage.safepoint(0);
+        // Page "1": fact 1 updated; it never dies.
+        storage.update(1L, new EmbedStrategy().store("updated", null));
+        storage.safepoint(1);
+
+        CompactionCoordinator.onDemand(storage).compact(Set.of("0", "1"));
+
+        // Fact 1 is alive, so its whole lifecycle is carried, the UPDATE included. Dropping
+        // it would make restore replay only the insert and revert the fact to "original".
+        assertThat(recordsOfFact(drainAll(storage), 1L))
+                .hasExactlyElementsOfTypes(InsertRecord.class, UpdateRecord.class);
+        RestoreEngine.ScanResult result = new RestoreEngine(storage, new ModifyLambdaRegistry()).scan();
+        assertThat(result.survivingFacts()).containsOnly(Map.entry(1L, "updated"));
+    }
+
+    @Test
     void compact_liveFactWithModifyDelta_preservesModifyRecord() {
         InMemoryJournalStorage storage = new InMemoryJournalStorage();
         // Page "0": one live insert → liveCount=1/totalCount=1 → 100%, NOT sparse.
@@ -246,15 +362,11 @@ class CompactionCorrectnessTest {
 
         CompactionCoordinator.onDemand(storage).compact(Set.of("0"));
 
-        // The fact is dead, so NOTHING about it may survive — neither the original insert
-        // nor an orphan modify delta. (Pins the other edge of the merge contract: carrying
-        // modifies forward must not resurrect records of a retracted fact.)
-        List<JournalRecord> records = drainAll(storage);
-        long survivors = records.stream()
-                .filter(r -> (r instanceof InsertRecord ir && ir.factHandleId() == 1L)
-                        || (r instanceof ModifyRecord mr && mr.factHandleId() == 1L))
-                .count();
-        assertThat(survivors).isEqualTo(0);
+        // The fact is dead, so NOTHING about it may survive — neither the original insert,
+        // nor an orphan modify delta, nor an orphan retract. (Pins the other edge of the merge
+        // contract: carrying state changes and retracts forward must not keep records of a
+        // fact whose whole lifecycle is in the run.)
+        assertThat(recordsOfFact(drainAll(storage), 1L)).isEmpty();
     }
 
     @Test
@@ -460,5 +572,14 @@ class CompactionCorrectnessTest {
             scanner.forEachRemaining(records::add);
         }
         return records;
+    }
+
+    private static List<JournalRecord> recordsOfFact(final List<JournalRecord> records, final long factHandleId) {
+        return records.stream()
+                .filter(r -> (r instanceof InsertRecord ir && ir.factHandleId() == factHandleId)
+                        || (r instanceof UpdateRecord ur && ur.factHandleId() == factHandleId)
+                        || (r instanceof ModifyRecord mr && mr.factHandleId() == factHandleId)
+                        || (r instanceof RetractRecord rr && rr.factHandleId() == factHandleId))
+                .toList();
     }
 }

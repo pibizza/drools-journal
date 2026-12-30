@@ -23,6 +23,7 @@ import org.drools.journal.api.EmbeddedPayload;
 import org.drools.journal.api.InsertRecord;
 import org.drools.journal.api.JournalRecord;
 import org.drools.journal.api.JournalScanner;
+import org.drools.journal.api.RetractRecord;
 import org.drools.journal.api.RuleMatchDeleteRecord;
 import org.drools.journal.api.SafepointRecord;
 import org.drools.journal.api.UpdateRecord;
@@ -197,6 +198,31 @@ class ChronicleJournalStorageTest {
                 assertThat(scanner.currentPageId()).isEqualTo("m-1");
                 assertThat(((InsertRecord) scanner.next()).factHandleId()).isEqualTo(1L);
                 assertThat(scanner.next()).isEqualTo(new RuleMatchDeleteRecord(5L));
+                assertThat(scanner.hasNext()).isFalse();
+            }
+        }
+    }
+
+    @Test
+    void compaction_mergedPageCarriesRetractRecord() {
+        String path = tempDir.resolve("journal").toString();
+        try (ChronicleJournalStorage storage = ChronicleJournalStorage.atPath(path)) {
+            storage.insert(1L, new EmbeddedPayload(new byte[]{10}));
+            storage.safepoint();
+            storage.retract(1L);
+            storage.safepoint();
+
+            // Fact 1 is born in page "0", which stays: only page "1" is merged, and its
+            // retract must survive in the merged page.
+            storage.compactionPrepare("m-1", new String[]{"1"});
+            storage.writeMergedPage("m-1", List.of(new RetractRecord(1L)));
+            storage.compactionCommit("m-1", new String[]{"1"});
+
+            try (JournalScanner scanner = storage.scan(0)) {
+                assertThat(((InsertRecord) scanner.next()).factHandleId()).isEqualTo(1L);
+                assertThat(scanner.next()).isInstanceOf(SafepointRecord.class);
+                assertThat(scanner.next()).isEqualTo(new RetractRecord(1L));
+                assertThat(scanner.currentPageId()).isEqualTo("m-1");
                 assertThat(scanner.hasNext()).isFalse();
             }
         }

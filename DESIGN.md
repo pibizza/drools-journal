@@ -312,7 +312,8 @@ rescan (not write-path interception) on a daemon background thread
 The coordinator is stateless between polls. Tracks `pageId → (liveCount,
 totalCount)`. A fact's live records — its insert and any modify deltas —
 each count toward `liveCount` on whichever page they occupy; a retract
-reverses that fact's live contribution on *every* such page. When
+reverses that fact's live contribution on *every* such page. (`UpdateRecord`
+is not yet counted — #84.) When
 `liveCount / totalCount < 0.30`, the page becomes a compaction candidate.
 Only *contiguous* runs of candidate pages are merged together — pages
 separated by a still-live page are never merged. The merged page occupies a
@@ -320,13 +321,22 @@ single slot in the journal, so collapsing records across a live gap would
 reorder a fact's modify-delta chain on restore. A lone candidate with no
 sparse neighbour is left until an adjacent page also goes sparse.
 
+**Fact lifecycle rule (#84):** a merged page drops a fact's records if and only
+if the fact's birth (`InsertRecord`) and death (`RetractRecord`) are both inside
+the run. Every other fact record in the run — `InsertRecord`, `UpdateRecord`,
+`ModifyRecord`, `RetractRecord` — is carried in original order; nothing outside
+the run is consulted. A retract of a fact born before the run is carried
+(dropping it would revive the fact on restore); an insert of a fact retracted
+after the run is carried (dropping it would orphan that retract). Matches still
+follow the rule below until #85.
+
 **Rule-match liveness:** a merged page preserves every live `RuleMatchRecord`
 and drops a match once the engine deleted it (`RuleMatchDeleteRecord`) or any
 referenced fact is retracted (the match tuple can then never re-form). This
 keeps the restore "already-fired" set intact — so a surviving fact's rule does
 not re-fire on restore — and preserves the justifying match for any live
 logical fact so its TMS dependency can be rewired. Matches are carried in
-original journal order alongside the facts' insert/modify records. A
+original journal order alongside the facts' records. A
 `RuleMatchDeleteRecord` is carried only when its match lies in a page outside
 the merged run (dropping it would revive that match on restore); otherwise both
 go. Match and match-delete records count as overhead (`totalCount` only).
@@ -342,7 +352,7 @@ Four-step atomic protocol — writer never pauses:
 
 ```
 Step 1 — PREPARE:  append CompactionPrepareRecord { Pm_id, replacedPageIds: [P1, P2] }
-Step 2 — WRITE:    read P1 + P2 → write merged page Pm (live facts' records — inserts + modify deltas — plus every still-live RuleMatchRecord and each RuleMatchDeleteRecord whose match lies outside the run, in order, + trailing SafepointRecord)
+Step 2 — WRITE:    read P1 + P2 → write merged page Pm (every fact record whose lifecycle is not closed inside the run — inserts, updates, modify deltas, retracts — plus every still-live RuleMatchRecord and each RuleMatchDeleteRecord whose match lies outside the run, in order, + trailing SafepointRecord)
 Step 3 — COMMIT:   append CompactionCommitRecord { Pm_id, replacedPageIds: [P1, P2] }
 Step 4 — RETIRE:   lazily delete P1, P2 (correctness does not depend on this completing)
 ```
